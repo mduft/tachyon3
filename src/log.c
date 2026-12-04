@@ -185,13 +185,13 @@ static void log_format_message(char* buf, size_t len, char const* fmt, va_list a
                     append = "(null)";
 
                 {
-                    size_t len = 0;
+                    size_t slen = 0;
                     while(*append) {
                         CHECKED_APPEND(*append++);
-                        len++;
+                        slen++;
                     }
 
-                    while(len++ < width) {
+                    while(slen++ < width) {
                         CHECKED_APPEND(' ');
                     }
                 }
@@ -262,7 +262,7 @@ void log_write(log_level_t lvl, char const* fmt, ...) {
     va_list lst;
 
     va_start(lst, fmt);
-    log_format_message(buf, sizeof(buf), fmt, lst);
+    log_format_message(buf, sizeof(buf) - 1, fmt, lst);
     va_end(lst);
 
     intr_disable();

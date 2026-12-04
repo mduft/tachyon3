@@ -14,25 +14,19 @@
 static volatile uint64_t _tsc_hz = 0;
 
 uint64_t tsc_read() {
-    register uint64_t c = 0;
+    uint32_t lo, hi;
 
-    intr_disable();
+    asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
 
-    asm volatile("rdtsc; shl $31, %%rbx; or %%rbx, %0;"
-        : "=a"(c) :: "%rbx");
-
-    intr_enable(true);
-
-    return c;
+    return ((uint64_t)hi << 32) | lo;
 }
 
 void tsc_read_p(uint64_t* timer, uint32_t* cpuid) {
-    intr_disable();
+    uint32_t lo, hi;
 
-    asm volatile("rdtscp; shl $31, %%rbx; or %%rbx, %0;"
-        : "=a"(*timer), "=c"(*cpuid));
+    asm volatile("rdtscp" : "=a"(lo), "=d"(hi), "=c"(*cpuid));
 
-    intr_enable(true);
+    *timer = ((uint64_t)hi << 32) | lo;
 }
 
 uint64_t tsc_hz() {

@@ -19,6 +19,10 @@
 #include "uapi.h"
 #include "syscall.h"
 
+#ifdef TACHYON_TEST_BOOT
+#include "io.h"
+#endif
+
 static bool thr_syscall_handler(interrupt_t* state) {
     switch(sysc_get_call(state)) {
     case SysThrExit:
@@ -117,6 +121,10 @@ void thr_abort(thread_t* target) {
     target->state = Aborting;
 
     error("thread %d in process %d aborted!\n", target->id, target->parent->id);
+
+#ifdef TACHYON_TEST_BOOT
+    outl(0x11, 0xf4);
+#endif
 
     list_t* trace = ksym_trace();
     ksym_write_trace(Error, trace);

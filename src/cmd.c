@@ -31,13 +31,27 @@ void cmd_add(char const* argument) {
 
     debug("adding kernel cmd: '%s'\n", argument);
 
-    char * target = kheap_alloc(strlen(argument) * sizeof(char));
-
-    // skip to the first null element in the command line, and set it.
+    // skip to the first null element in the command line, keeping the last slot as terminator.
     char const** current = _cmdline;
     while(*current) {
         current++;
     }
+
+    if(current >= &_cmdline[MAX_CMD_ARGUMENTS - 1]) {
+        warn("too many command line arguments, skipping '%s'\n", argument);
+        return;
+    }
+
+    size_t len = strlen(argument);
+    char * target = kheap_alloc((len + 1) * sizeof(char));
+
+    if(!target) {
+        warn("out of memory adding command line argument\n");
+        return;
+    }
+
+    strncpy(target, argument, len);
+    target[len] = '\0';
 
     *current = target;
 }

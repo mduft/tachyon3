@@ -59,3 +59,58 @@ Now you can do this in the source tachyon root directory:
 To build the documentation, you need doxygen installed on the
 host. Simply call "doxygen" in the top-level source dir, which
 will create the documentation in the .doc subdirectory.
+
+Local verification:
+===================
+
+The toolchain script builds into .package by default and generates
+.package/env.mk, which the Makefiles include to add its bin and sbin
+directories to PATH. A working C compiler and x86_64-pc-elf binutils
+are required for kernel builds; see the tools array in toolchain.sh
+for the configured versions. Building the complete toolchain downloads
+and builds third-party software and requires the host packages above.
+Do not run it automatically just to execute the checks.
+
+    make test-host      # host-side list, bitmap, string and memory checks
+    make test-layout    # verify kernel BSS linker and Multiboot boundaries
+    make test-runner    # exercise the boot runner's pass/failure handling
+    make test-boot      # build and run a separate test kernel in headless QEMU
+    make test           # run all of the above
+
+The host checks use gcc by default; override it with HOST_CC if needed.
+They still require .package/env.mk because it is included by the Makefiles.
+The boot test requires timeout and a QEMU with isa-debug-exit support. It
+uses the QEMU on the Makefile's PATH; override with QEMU=/path/to/qemu and
+set BOOT_TEST_TIMEOUT to a number of seconds (default: 30) if necessary.
+It uses TCG, two virtual CPUs, and 128 MiB of memory, and builds its
+instrumented kernel under .build/test-boot/x86_64 without changing the
+normal kernel's build flags. The test only passes when a scheduled kernel
+test thread emits its success marker, QEMU exits with the expected status,
+and no kernel errors were logged. Timeouts, errors, early exits and missing
+markers fail. Failure logs are retained in the printed temporary directory.
+The tests do not cover the user-mode application path or ISO boot.
+
+For headless debugging, first build the test kernel with make test-boot
+(the kernel is still available if the subsequent boot check fails), then
+run the following in a terminal (stop it with Ctrl-C when finished):
+
+    .package/bin/qemu-system-x86_64 -machine pc,accel=tcg -m 128M -smp 2 \
+        -display none -monitor none -serial stdio -serial null -no-reboot \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 -S \
+        -gdb tcp:127.0.0.1:1234 \
+        -kernel .build/test-boot/x86_64/x86_64-tachyon \
+        -initrd .build/x86_64/x86_64-tachyon.rd
+
+In another terminal, use a GDB built with XML/expat support (for example
+/usr/bin/gdb) with the test kernel as its argument, then run
+"target remote :1234", set breakpoints, and "continue". Some locally built
+.package/bin/gdb binaries lack XML support and cannot decode QEMU's register
+packet; use the system GDB or rebuild GDB with expat development headers.
+The adjacent .dbg file contains the separated debugging symbols. For a
+noninteractive snapshot while the VM is paused, use:
+
+    /usr/bin/gdb -batch .build/test-boot/x86_64/x86_64-tachyon \
+        -ex 'target remote :1234' -ex 'info registers' -ex 'bt'
+
+The debugger port is local to the machine. QEMU remains running until it
+exits or is stopped; do not leave it running after finishing a check.

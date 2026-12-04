@@ -59,9 +59,12 @@ char* path_string(path_t* path) {
         len += strlen(path->components[i]);
     }
 
-    char * result = heap_alloc(path->heap, len);
     len += (path->count * sep_len) + 1;
-    
+    char * result = heap_alloc(path->heap, len);
+
+    if(!result)
+        return NULL;
+
     for(i = 0; i < path->count; ++i) {
         // insert path seperator - path_t is always absolute
         strncpy(&result[pos], PATH_SEPERATOR, sep_len);

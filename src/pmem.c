@@ -56,7 +56,7 @@ static bitmap_t first_bmap;
  *
  * @see init_phys
  */
-static uint32_t first_storage[1];
+static uintptr_t first_storage[1];
 
 /**
  * This is reserved space for the initial storage of things to
@@ -90,7 +90,7 @@ static void pmem_iterate_extp(char const* tag, extp_func_t cb, char const* desc)
 }
 
 void pmem_init() {
-    bmap_init(&first_bmap, first_storage, (sizeof(first_storage) * 8));
+    bmap_init(&first_bmap, first_storage, PMEM_PAGES(sizeof(init_phys)));
 
     first_region.bmap = &first_bmap;
     first_region.start = vmem_resolve(spc_current(), &init_phys) + ALIGN_RST((uintptr_t)&init_phys, PAGE_SIZE_2M);

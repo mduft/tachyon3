@@ -72,14 +72,15 @@ char const* strstr(char const *s, char const *p) {
 }
 
 char const* strrstr(char const *s, char const *p) {
-    register size_t i = strlen(s) - 1;
+    register size_t slen = strlen(s);
     register size_t plen = strlen(p);
 
-    for(i = 0; i > 1; --i) {
-        if(s[i] == p[0]) {
-            if(strncmp(&s[i], p, plen) == 0) {
-                return &s[i];
-            }
+    if(plen > slen)
+        return NULL;
+
+    for(register size_t i = slen - plen + 1; i-- > 0; ) {
+        if(strncmp(&s[i], p, plen) == 0) {
+            return &s[i];
         }
     }
 

@@ -33,7 +33,8 @@ bitmap_t* bmap_new(size_t bitcnt);
  * to be used.
  *
  * @param handle_storage    memory location of size sizeof(bitmap_t)
- * @param storage           memory location of size (bitcnt/sizeof(uintptr_t))
+ * @param storage           memory location of size ceil(bitcnt/(8*sizeof(uintptr_t))) words;
+ *                          whole words are written, so the size must be a multiple of sizeof(uintptr_t)
  * @param bitcnt            the number of bits in the bitmap (storage needs
  *                          to be large enough to contain this number of bits!)
  * @return                  true on success, false on failure.
@@ -76,12 +77,12 @@ void bmap_set(bitmap_t* bmap, size_t bit, uint8_t value);
 void bmap_clear(bitmap_t* bmap, uint8_t value);
 
 /**
- * Sets all bits withing a given region in a bitmap.
+ * Sets all bits within the half-open region [start, end) in a bitmap.
  *
  * @param bmap  the bitmap to use.
  * @param value the value to set each bit to.
  * @param start the index of the first bit to set.
- * @param end   the index of the last bit to set.
+ * @param end   the index one past the last bit to set (may equal the bit count).
  * @return      true on success, false otherwise.
  */
 bool bmap_fill(bitmap_t* bmap, uint8_t value, size_t start, size_t end);

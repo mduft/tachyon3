@@ -11,22 +11,29 @@
 #define BMAP_NEXT_MUL(x, m)     ((((x) + (m - 1)) / m) * m)
 #define BMAP_PREV_MUL(x, m)     (BMAP_NEXT_MUL(x, m) - m)
 
+#define BMAP_WORD_BITS  (sizeof(uintptr_t) * 8)
+#define BMAP_WORDS(bits)    (((bits) + BMAP_WORD_BITS - 1) / BMAP_WORD_BITS)
+
 bitmap_t* bmap_new(size_t bitcnt) {
     bitmap_t* bmap = (bitmap_t*)kheap_alloc(sizeof(bitmap_t));
 
     if(!bmap)
         return NULL;
 
-    void* storage  = kheap_alloc(bitcnt / 8);
+    void* storage  = kheap_alloc(BMAP_WORDS(bitcnt) * sizeof(uintptr_t));
 
-    if(!storage)
+    if(!storage) {
+        kheap_free(bmap);
         return NULL;
+    }
 
     if(!bmap_init(bmap, storage, bitcnt)) {
         kheap_free(bmap);
         kheap_free(storage);
+        return NULL;
     }
 
+    bmap->allocated = true;
     return bmap;
 }
 
@@ -38,14 +45,14 @@ bool bmap_init(bitmap_t* handle_storage, void* storage, size_t bitcnt) {
     handle_storage->storage = (uintptr_t*)storage;
     handle_storage->hint = 0;
     handle_storage->bits = bitcnt;
-    handle_storage->allocated = 0;
+    handle_storage->allocated = false;
 
     bmap_clear(handle_storage, 0);
 
     return true;
 }
 
-void bmap_destroy(bitmap_t* bmap) {
+void bmap_delete(bitmap_t* bmap) {
     if(bmap && bmap->allocated) {
         kheap_free((void*) bmap->storage);
         kheap_free(bmap);
@@ -56,7 +63,7 @@ uint8_t bmap_get(bitmap_t* bmap, size_t bit) {
     register size_t idx, off;
 
     /* Attention: may be false positive...! */
-    if(bmap == NULL || bit > bmap->bits)
+    if(bmap == NULL || bit >= bmap->bits)
         return 0;
 
     BMAP_BITLOC(bit, idx, off);
@@ -67,16 +74,19 @@ uint8_t bmap_get(bitmap_t* bmap, size_t bit) {
 void bmap_set(bitmap_t* bmap, size_t bit, uint8_t value) {
     register size_t idx, off;
 
-    if(bmap == NULL || bit > bmap->bits)
+    if(bmap == NULL || bit >= bmap->bits)
         return;
 
     BMAP_BITLOC(bit, idx, off);
 
-    if(value) {
-        bmap->storage[idx] |= (1 << off);
+    uintptr_t mask = ((uintptr_t)1 << off);
+    bool was_set = (bmap->storage[idx] & mask) != 0;
+
+    if(value && !was_set) {
+        bmap->storage[idx] |= mask;
         bmap->set_cnt++;
-    } else {
-        bmap->storage[idx] &= ~(1 << off);
+    } else if(!value && was_set) {
+        bmap->storage[idx] &= ~mask;
         bmap->set_cnt--;
     }
 }
@@ -85,12 +95,16 @@ void bmap_clear(bitmap_t* bmap, uint8_t value) {
     if(bmap == NULL)
         return;
 
-    bmap_fill(bmap, value, 0, bmap->bits - 1);
-    bmap->set_cnt = 0;
+    /* storage is sized in whole words, so this may also write the
+     * unaddressable tail bits of the last word. */
+    for(size_t i = 0; i < BMAP_WORDS(bmap->bits); ++i)
+        bmap->storage[i] = (value ? ~(uintptr_t)0 : 0);
+
+    bmap->set_cnt = (value ? bmap->bits : 0);
 }
 
 bool bmap_fill(bitmap_t* bmap, uint8_t value, size_t start, size_t end) {
-    if(start >= bmap->bits || end >= bmap->bits || bmap == NULL)
+    if(bmap == NULL || start > end || end > bmap->bits)
         return false;
 
     while(start < end) {
@@ -177,6 +191,6 @@ uint8_t bmap_search(bitmap_t* bmap, size_t* index, uint8_t value, size_t cnt, si
 }
 
 size_t bmap_fdeg(bitmap_t* bmap) {
-    return ((bmap->set_cnt * 100) / bmap->bits);
+    return (bmap->bits ? (bmap->set_cnt * 100) / bmap->bits : 0);
 }
 

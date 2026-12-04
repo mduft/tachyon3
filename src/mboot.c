@@ -229,7 +229,7 @@ rd_header_t* mboot_find_rd() {
 static void mboot_cmd_alloc(char* base, size_t len) {
     char* tmp = kheap_alloc(len + 1);
     strncpy(tmp, base, len);
-    tmp[len + 1] = '\0';
+    tmp[len] = '\0';
 
     cmd_add(trim(tmp));
 }

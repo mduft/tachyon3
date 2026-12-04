@@ -274,13 +274,13 @@ bool vmem_mgmt_make_glob_spc(spc_t space) {
             // if there is a mapping already, thats ok, but it has to meet the flags.
             // an exception is, that a large page is ok if a small one was requested.
             size_t ipd, ipt;
-            uintptr_t* pd;
+            uintptr_t* tpd;
             uintptr_t* pt;
 
             register uintptr_t pg_flags;
             register uintptr_t pg_rflags;
             
-            switch(vmem_mgmt_split(space, (uintptr_t)map->to, &pd, &pt, &ipd, &ipt, 
+            switch(vmem_mgmt_split(space, (uintptr_t)map->to, &tpd, &pt, &ipd, &ipt,
                 ((map->flags & PG_LARGE) ? VM_SPLIT_LARGE : 0), 0)) {
             case TableNotMapped:
                 if(!vmem_map(space, map->from, map->to, map->flags))
@@ -294,9 +294,9 @@ bool vmem_mgmt_make_glob_spc(spc_t space) {
                 // it's already present. check flags whether they match.
 
                 // this time we want only the flags, nothing else.
-                if(pd[ipd] & PG_LARGE) {
-                    pg_flags = VM_FLAGS(pd[ipd]);
-                    pg_rflags = pd[ipd] & ~VM_ENTRY_FLAG_MASK;
+                if(tpd[ipd] & PG_LARGE) {
+                    pg_flags = VM_FLAGS(tpd[ipd]);
+                    pg_rflags = tpd[ipd] & ~VM_ENTRY_FLAG_MASK;
                 } else {
                     pg_flags = VM_FLAGS(pt[ipt]);
                     pg_rflags = pt[ipt] & ~VM_ENTRY_FLAG_MASK;
@@ -315,7 +315,7 @@ bool vmem_mgmt_make_glob_spc(spc_t space) {
 
                 // and finally unmap management stuff.
                 if(pt) vmem_mgmt_unmap(pt);
-                if(pd) vmem_mgmt_unmap(pd);
+                if(tpd) vmem_mgmt_unmap(tpd);
                 break;
             case LargeExpected:
                 // large expected, but small found .... :|

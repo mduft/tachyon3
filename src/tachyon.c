@@ -32,6 +32,37 @@
 
 #include "vmem_mgmt.h"
 
+#ifdef TACHYON_TEST_BOOT
+#include "io.h"
+
+static thread_t* volatile test_user_thread;
+
+static void SECTION(SECT_USER_CODE) test_boot_user_thread(uapi_desc_t const* uapi) {
+    uapi->syscall(SysLog, Info, (uintptr_t)"TACHYON_TEST_USER_SYSCALL\n");
+    uapi->syscall(SysThrExit, 0, 0);
+    uapi->syscall(SysLog, Error, (uintptr_t)"error: user thread survived SysThrExit\n");
+}
+
+static void test_boot_thread(uapi_desc_t const* uapi) {
+    if(!thr_current() || thr_current()->parent != core) {
+        fatal("boot test: invalid current thread\n");
+    }
+
+    /* wait for the user mode thread to log its marker via syscall and exit.
+     * a fault in it aborts the guest with a failing exit status, a hang
+     * is caught by the runner's timeout. */
+    while(test_user_thread->state != Exited) {
+        asm volatile("pause");
+    }
+
+    info("TACHYON_TEST_PASS\n");
+    outl(0x10, 0xf4);
+    for(;;) {
+        asm volatile("cli; hlt");
+    }
+}
+#endif
+
 /**
  * the initial state at boot. contains various boot relevant data,
  * saved by the early entry routine
@@ -175,6 +206,26 @@ static void boot_next() {
     /* initialize virtual filesystem support */
     vfs_init();
 
+#ifdef TACHYON_TEST_BOOT
+    thread_t* test = thr_create(core, test_boot_thread, IsolationKernel);
+    if(!test) {
+        fatal("boot test: failed to create test thread\n");
+    }
+    sched_add(test);
+
+    process_t* uproc = prc_new(spc_new(), PrioNormal);
+    thread_t* uthr = uproc ? thr_create(uproc, test_boot_user_thread, IsolationUser) : NULL;
+    if(!uthr) {
+        fatal("boot test: failed to create user thread\n");
+    }
+    uthr->priority = PrioKernel; // scheduler only chooses kernel priority currently
+    test_user_thread = uthr;
+    sched_add(uthr);
+
+    locals.init->state = Exited;
+    sched_start();
+    fatal("boot test: scheduler returned\n");
+#else
     // TODO: kick off initial threads.
     // TEST
     for(size_t i = 0; i < 2; ++i) {
@@ -198,4 +249,5 @@ static void boot_next() {
     sched_start();
 
     fatal("kernel ended unexpectedly.\n");
+#endif
 }

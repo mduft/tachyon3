@@ -7,7 +7,7 @@
 
 all: all-kernel all-tools all-libs all-apps
 
-.PHONY: all
+.PHONY: all test check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
 
 all-tools:
 	@for mf in $$(find $(SOURCEDIR)/tools/apps -name Makefile); do $(MAKE) -f $${mf}; done
@@ -23,6 +23,79 @@ all-apps: all-libs
 #'----------------------------------'
 
 include config/config.mk
+
+HOST_CC ?= gcc
+# sanitizers are used when the host toolchain supports them.
+HOST_SANITIZE ?= $(shell echo 'int main(void){return 0;}' | $(HOST_CC) -fsanitize=undefined -x c - -o /dev/null 2>/dev/null && echo -g -fsanitize=undefined -fno-sanitize-recover=undefined)
+HOST_TEST := $(SOURCEDIR)/.build/tests/host-tests
+BOOT_TEST_DIR := $(SOURCEDIR)/.build/test-boot/$(ARCH)
+BOOT_TEST_KERNEL := $(BOOT_TEST_DIR)/$(ARCH)-tachyon
+BOOT_TEST_TIMEOUT ?= 30
+BOOT_TEST_ISO_TIMEOUT ?= 90
+QEMU ?= qemu-system-x86_64
+
+test: test-host test-layout test-runner test-boot test-iso
+
+# full local gate: tests, a normal (non-test) kernel build, lint, and the boot tests again under the
+# system QEMU when it differs from the toolchain one (catches QEMU version dependent behavior).
+SYSTEM_QEMU := $(wildcard /usr/bin/qemu-system-x86_64)
+check: test lint all-kernel
+	@if test -n "$(SYSTEM_QEMU)" && test "$$(command -v $(QEMU))" != "$(SYSTEM_QEMU)"; then \
+		echo "re-running boot tests with system QEMU $(SYSTEM_QEMU)"; \
+		$(MAKE) test-boot test-iso QEMU="$(SYSTEM_QEMU)" || exit 1; \
+	else echo "no distinct system QEMU, skipped second boot run"; fi
+	@echo "check passed"
+
+doctor:
+	@bash $(SOURCEDIR)/tests/doctor.sh $(SOURCEDIR)/tools/toolchain.sh $(SOURCEDIR)/.package/bin
+
+# extra warnings on top of the regular -Wall -Wextra -Werror build; compile only.
+LINT_FLAGS := -Wshadow -Wundef -Wnull-dereference -Wformat=2
+lint:
+	@set -e; for f in $(SOURCEDIR)/src/*.c; do \
+		$(CC) -Wall -Wextra -Werror -I$(SOURCEDIR)/src -ffreestanding -nostdlib -Wno-unused-parameter \
+			-std=gnu99 -Wno-cast-function-type -O2 -mcmodel=large -mno-red-zone -mno-sse -D__X86_64__ \
+			$(LINT_FLAGS) -c -o /dev/null $$f; \
+	done; echo "lint passed"
+
+hooks:
+	@printf '#!/bin/sh\nexec make check\n' > "$$(git rev-parse --git-path hooks/pre-push)"
+	@chmod +x "$$(git rev-parse --git-path hooks/pre-push)"
+	@echo "installed pre-push hook running 'make check'"
+
+BOOT_TEST_ISO := $(BOOT_TEST_DIR)/$(notdir $(KERNEL))-grub2.iso
+BOOT_TEST_MARKERS := TACHYON_TEST_USER_SYSCALL
+
+$(HOST_TEST): tests/host.c src/list.c src/bmap.c src/mem.c src/string.c src/char.c src/trim.c src/path.c $(wildcard src/*.h)
+	@mkdir -p "$(dir $@)"
+	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
+		$(HOST_SANITIZE) tests/host.c src/list.c src/bmap.c src/mem.c src/string.c src/char.c src/trim.c src/path.c -o "$@"
+
+test-host: $(HOST_TEST)
+	@"$(HOST_TEST)"
+
+test-layout:
+	@mkdir -p "$(SOURCEDIR)/.build/tests"
+	@$(CC) -c "$(SOURCEDIR)/tests/layout.S" -o "$(SOURCEDIR)/.build/tests/layout.o"
+	@$(CPP) $(KCPPFLAGS) -P -D__ASM__ -o "$(SOURCEDIR)/.build/tests/layout.ld" "$(ARCH_LINKSCRIPT)"
+	@$(LD) -T "$(SOURCEDIR)/.build/tests/layout.ld" -o "$(SOURCEDIR)/.build/tests/layout" "$(SOURCEDIR)/.build/tests/layout.o"
+	@bash "$(SOURCEDIR)/tests/kernel-layout.sh" "$(NM)" "$(SOURCEDIR)/.build/tests/layout"
+
+test-runner:
+	@bash $(SOURCEDIR)/tests/boot-runner-test.sh
+
+test-boot: all-kernel
+	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \
+		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg"
+	@bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" \
+		"$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" $(BOOT_TEST_MARKERS)
+
+# the real deployment path: GRUB2 rescue ISO, multiboot kernel.
+test-iso: all-kernel
+	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \
+		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg" "$(BOOT_TEST_ISO)"
+	@bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" iso "$(BOOT_TEST_ISO)" - \
+		"$(BOOT_TEST_ISO_TIMEOUT)" $(BOOT_TEST_MARKERS)
 
 #.----------------------------------.
 #| Set kernel specific variables    |
@@ -201,6 +274,13 @@ qemu: all-kernel
 
 qemu-dbg:
 	@$(MAKE) -f $(SOURCEDIR)/Makefile qemu QFLAGS="$(QFLAGS) -s -S"
+
+# non-interactive debugging, use hbreak (paging is not up at the reset vector):
+#   make debug-headless GDB_ARGS="-ex 'hbreak boot_next' -ex continue -ex bt"
+export GDB_ARGS
+DEBUG_TIMEOUT ?= 60
+debug-headless: all-kernel
+	@bash "$(SOURCEDIR)/tests/debug.sh" "$(QEMU)" "$(KERNEL)" "$(KERNEL).dbg" "$(KERNEL).rd" "$(DEBUG_TIMEOUT)"
 
 gdb:
 	@gdb=$$(type -p cgdb); test -x "$${gdb}" || gdb=$(GDB); test -x "$${gdb}" || gdb=gdb; \

@@ -7,9 +7,17 @@
 #include <intr.h>
 #include <vmem_mgmt.h>
 
+#ifdef TACHYON_TEST_BOOT
+#include <io.h>
+#endif
+
 void abort(void) {
     // don't use fatal() as this calls abort ;)
     log_write(Fatal, "tachyon aborted.\n");
+
+#ifdef TACHYON_TEST_BOOT
+    outl(0x11, 0xf4);
+#endif
 
     list_t* trace = ksym_trace();
     ksym_write_trace(Error, trace);

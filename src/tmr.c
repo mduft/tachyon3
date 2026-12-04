@@ -122,10 +122,15 @@ static void tmr_set_next_tick() {
 }
 
 bool tmr_schedule(tmr_cb_t callback, uint64_t us, bool oneshot) {
-    tmr_t* pt = kheap_alloc(sizeof(tmr_t));
-
     if(!callback) {
         warn("timer without callback!\n");
+        return false;
+    }
+
+    tmr_t* pt = kheap_alloc(sizeof(tmr_t));
+
+    if(!pt) {
+        warn("out of memory scheduling timer!\n");
         return false;
     }
 

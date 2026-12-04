@@ -73,7 +73,8 @@ SECTIONS {
     .bss ALIGN(0x1000) : AT(ADDR(.bss) - CORE_VMA_OFF - CORE_UAPI_SZ) {
         _core_vma_bss = .;
         *(COMMON)
-        *(.bss)
+        /* Large-model BSS must also be cleared and reserved at boot. */
+        *(.bss .bss.* .lbss .lbss.*)
         . = ALIGN(0x1000);
         _core_vma_ebss = .;
         _core_lma_ebss = . - CORE_VMA_OFF;
