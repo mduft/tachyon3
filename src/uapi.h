@@ -7,14 +7,6 @@
 #include "syscall.h"
 
 /**
- * Describs the user-space mapped kernel APIs,
- * and where they are to be found
- */
-typedef struct _tag_uapi_desc_t {
-    uintptr_t (*syscall)(syscall_t, uintptr_t, uintptr_t);
-} uapi_desc_t;
-
-/**
  * Delegates a system call from the userspace to the
  * kernel. How this is done depends on the impl.
  *

@@ -1,21 +1,21 @@
 /* Copyright (c) 2011 by Markus Duft <markus.duft@ssi-schaefer.com>
  * This file is part of the 'tachyon' operating system. */
 
-#include <tachyon.h>
-#include <uapi.h>
-#include <thread.h>
+#include "libu.h"
 
-uapi_desc_t* udesc;
+static uapi_desc_t const* udesc;
 
-extern int main(int argc, char** argv);
+extern int main(void);
 
-void umain(uapi_desc_t* uapi) {
+void umain(uapi_desc_t const* uapi) {
     udesc = uapi;
-
-    // TODO
-    main(0, NULL);
+    (void)main();
 }
 
-uapi_desc_t* udesc_get() {
+uapi_desc_t const* udesc_get(void) {
     return udesc;
+}
+
+void ulog(char const* message) {
+    udesc->syscall(SysLog, Info, (uapi_word_t)message);
 }

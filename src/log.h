@@ -5,19 +5,11 @@
 
 #include "tachyon.h"
 #include "systime.h"
+#include "uapi_abi.h"
 
 /**
  * The different levels a log an be written to.
  */
-typedef enum {
-    Fatal = 0,  /**< fatal error. should be written for unrecoverable errors. */
-    Error,      /**< error. should be written in case of recoverable errors. */
-    Warning,    /**< warning. in case an error could happen (fex suspicous data). */
-    Info,       /**< info. something of interest to the user, but not a problem. */
-    Debug,      /**< debug. only used for kernel development. */
-    Trace,      /**< trace. also: only kernel development, even more fine grained. */
-} log_level_t;
-
 /**
  * The actual type for the extension point callback.
  *

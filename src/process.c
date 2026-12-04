@@ -16,13 +16,50 @@
 /**
  * The kernel process.
  */
-process_t* const core;
+process_t* core;
 
 // TODO: just a workaround - need some manager for pids.
 static pid_t current = 0;
+/* The kernel process is included. The high bit closes creation during shutdown. */
+#define PRC_SHUTDOWN (1ULL << 63)
+static size_t process_count;
+static bool shutdown_enabled;
+
+static bool prc_reserve(void) {
+    size_t count = __atomic_load_n(&process_count, __ATOMIC_SEQ_CST);
+    for(;;) {
+        if((count & PRC_SHUTDOWN) || count == PRC_SHUTDOWN - 1)
+            return false;
+        if(__atomic_compare_exchange_n(&process_count, &count, count + 1, false,
+                                      __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            return true;
+    }
+}
+
+void prc_enable_shutdown(void) {
+    __atomic_store_n(&shutdown_enabled, true, __ATOMIC_SEQ_CST);
+}
+
+bool prc_begin_shutdown(void) {
+    if(!__atomic_load_n(&shutdown_enabled, __ATOMIC_SEQ_CST))
+        return false;
+    size_t expected = 1;
+    return __atomic_compare_exchange_n(&process_count, &expected, PRC_SHUTDOWN | 1,
+                                       false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
+size_t prc_user_count(void) {
+    size_t count = __atomic_load_n(&process_count, __ATOMIC_SEQ_CST) & ~PRC_SHUTDOWN;
+    return count ? count - 1 : 0;
+}
 
 process_t* prc_new(spc_t space, priority_t priority) {
+    if(!prc_reserve()) {
+        error("cannot create process during shutdown\n");
+        return NULL;
+    }
     process_t* prc = kheap_alloc(sizeof(process_t));
+    spc_t old = 0;
 
     if(!prc) {
         goto fail;
@@ -46,7 +83,7 @@ process_t* prc_new(spc_t space, priority_t priority) {
     // process creation): To be able to initialize the heap, the
     // address space of the process must be activated. It is then
     // deactivated again.
-    spc_t old = spc_current();
+    old = spc_current();
     spc_switch(prc->space);
 
     prc->heap.start = PHEAP_START;
@@ -77,7 +114,7 @@ process_t* prc_new(spc_t space, priority_t priority) {
     }
 
     prc->priority = priority;
-    prc->id = current++;
+    prc->id = __atomic_fetch_add(&current, 1, __ATOMIC_SEQ_CST);
 
     // switch back to the previous address space.
     spc_switch(old);
@@ -87,6 +124,8 @@ process_t* prc_new(spc_t space, priority_t priority) {
     return prc;
 
 fail:
+    if(old)
+        spc_switch(old);
     if(prc) {
         if(prc->stka)
             stka_delete(prc->stka);
@@ -99,6 +138,7 @@ fail:
     }
 
     error("failed to create process!\n");
+    __atomic_sub_fetch(&process_count, 1, __ATOMIC_SEQ_CST);
 
     return NULL;
 }
@@ -106,6 +146,8 @@ fail:
 process_t* prc_destroy(process_t* prc) {
     if(!prc)
         return NULL;
+    if(prc == core || prc->space == spc_current())
+        fatal("cannot destroy active or kernel process\n");
 
     spl_lock(&prc->lock);
 
@@ -117,9 +159,9 @@ process_t* prc_destroy(process_t* prc) {
 
     spc_delete(prc->space);
     list_delete(prc->threads);
-    kheap_free(prc);
-
     spl_unlock(&prc->lock);
+    kheap_free(prc);
+    __atomic_sub_fetch(&process_count, 1, __ATOMIC_SEQ_CST);
 
     return NULL;
 }

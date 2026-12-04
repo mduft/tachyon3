@@ -4,6 +4,7 @@
 #pragma once
 
 #include "tachyon.h"
+#include "thread.h"
 
 #ifdef TACHYON_TEST_BOOT
 
@@ -19,5 +20,8 @@ extern volatile bool boottest_user_abort_expected;
  * Must be called right before the scheduler is started.
  */
 void boottest_start(void);
+void boottest_thread_reaped(thread_t const* thread);
+void boottest_lifecycle(void);
+void boottest_shutdown(void);
 
 #endif

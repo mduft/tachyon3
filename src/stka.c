@@ -20,10 +20,16 @@
 
 stack_allocator_t* stka_new(stack_allocator_desc_t* desc) {
     stack_allocator_t* allocator = kheap_alloc(sizeof(stack_allocator_t));
+    if(!allocator)
+        return NULL;
 
     allocator->desc = *desc;
     allocator->next_stk = allocator->desc.top;
     allocator->stacks = list_new();
+    if(!allocator->stacks) {
+        kheap_free(allocator);
+        return NULL;
+    }
 
     trace("new stack allocator, starting at %p\n", allocator->desc.top);
 
@@ -39,16 +45,16 @@ stack_allocator_t* stka_delete(stack_allocator_t* allocator) {
         list_node_t* node = list_begin(allocator->stacks);
 
         while(node) {
+            list_node_t* next = node->next;
             stka_free(allocator, (stack_t*)node->data);
-            node = node->next;
+            node = next;
         }
 
         list_delete(allocator->stacks);
     }
 
-    kheap_free(allocator);
-
     spl_unlock(&allocator->lock);
+    kheap_free(allocator);
     return NULL;
 }
 
@@ -63,28 +69,40 @@ static bool stka_grow(stack_allocator_t* allocator, stack_t* stack, uintptr_t am
         return false;
     }
 
+    uintptr_t mapped_end = stack->mapped - amount;
     for(uintptr_t i = stack->mapped - amount; i < stack->mapped; i += STK_PAGESIZE) {
         phys_addr_t phys = pmem_alloc(STK_PAGESIZE, sizeof(uintptr_t));
 
+        if(!phys)
+            goto fail;
+        void* page = vmem_mgmt_map(phys);
+        memset(page, 0, STK_PAGESIZE);
+        vmem_mgmt_unmap(page);
         if(!vmem_map(allocator->desc.space, phys,
                 (void*)(i), allocator->desc.pg_fl)) {
             error("cannot map page for new stack!\n");
-            // TODO: unmap already mapped pages!
-            return false;
+            pmem_free(phys, STK_PAGESIZE);
+            goto fail;
         }
 
         if(allocator->desc.global)
             vmem_mgmt_add_global_mapping(phys, (void*)i, allocator->desc.pg_fl);
 
-        if(spc_current() == allocator->desc.space) {
-            memset((void*)(i), 0, STK_PAGESIZE);
-        } else {
-            warn("page mapped in foreign space: %p, should have been %p\n", spc_current(), allocator->desc.space);
-        }
+        mapped_end = i + STK_PAGESIZE;
     }
 
     stack->mapped -= amount;
     return true;
+
+fail:
+    for(uintptr_t i = stack->mapped - amount; i < mapped_end; i += STK_PAGESIZE) {
+        if(allocator->desc.global && !vmem_mgmt_remove_global_mapping((void*)i))
+            fatal("cannot remove global stack mapping\n");
+        phys_addr_t phys = vmem_unmap(allocator->desc.space, (void*)i);
+        if(phys)
+            pmem_free(phys, STK_PAGESIZE);
+    }
+    return false;
 }
 
 stack_t* stka_alloc(stack_allocator_t* allocator) {
@@ -95,16 +113,25 @@ stack_t* stka_alloc(stack_allocator_t* allocator) {
     if(allocator->next_stk <= allocator->desc.bottom || 
         (allocator->next_stk - STK_INITSIZE) < allocator->desc.bottom) {
         error("cannot allocate new stack! out of stack space!\n");
+        spl_unlock(&allocator->lock);
         return NULL;
     }
 
     stack_t* stack = kheap_alloc(sizeof(stack_t));
+    if(!stack) {
+        spl_unlock(&allocator->lock);
+        return NULL;
+    }
     memset(stack, 0, sizeof(stack_t));
 
     stack->top = allocator->next_stk;
     stack->mapped = stack->top;
     stack->guard = stack->top - (allocator->desc.fixed ? STK_FIXEDSIZE : STK_GUARDSIZE);
-    stka_grow(allocator, stack, (allocator->desc.fixed ? STK_FIXEDSIZE : STK_INITSIZE));
+    if(!stka_grow(allocator, stack, (allocator->desc.fixed ? STK_FIXEDSIZE : STK_INITSIZE))) {
+        kheap_free(stack);
+        spl_unlock(&allocator->lock);
+        return NULL;
+    }
 
     // leave an additional page room for the next stack, so a stack overflow
     // does not doom another thread, but rather causes a page fault.
@@ -121,13 +148,14 @@ stack_t* stka_alloc(stack_allocator_t* allocator) {
 
 void stka_free(stack_allocator_t* allocator, stack_t* stack) {
     for(uintptr_t m = stack->mapped; m < stack->top; m += STK_PAGESIZE) {
-        phys_addr_t p = vmem_resolve(allocator->desc.space, (void*)m);
+        if(allocator->desc.global && !vmem_mgmt_remove_global_mapping((void*)m))
+            fatal("cannot remove global stack mapping\n");
+        phys_addr_t p = vmem_unmap(allocator->desc.space, (void*)m);
 
         if(p) {
             pmem_free(p, STK_PAGESIZE);
         }
 
-        vmem_unmap(allocator->desc.space, (void*)m);
     }
 
     list_remove(allocator->stacks, stack);

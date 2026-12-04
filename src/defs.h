@@ -12,7 +12,7 @@
  * 0x0            0x6FFFFFFF0000  0x800000000000             0xFFFFFFFF70000000
  *     0x100000          0x700000000000           0xFFFFFF0000000000  0xFFFFFFFF80000000
  * .-----------------------------------------------------------------------------------
- * | F | PHEAP    | UAPI | PSHEAP | ... resvd ... | KHEAP    | KSHEAP | CORE        ...
+ * | F | APP | PHEAP | UAPI | PSHEAP | ... resvd ... | KHEAP | KSHEAP | CORE        ...
  * '-----------------------------------------------------------------------------------
  *
  *                0xFFFFFFFF81001000  0xFFFFFFFF81112000  0xFFFFFFFF89113000
@@ -74,7 +74,9 @@
 #define UAPI_MAX_SZ         0x10000
 
 /** the per-process heap region start */
-#define PHEAP_START         0x0000000000400000
+#define APP_IMAGE_START     0x0000000000400000
+#define APP_IMAGE_END       0x0000000004000000
+#define PHEAP_START         APP_IMAGE_END
 /** the per-process heap region end */
 #define PHEAP_END           0x0000700000000000 - UAPI_MAX_SZ
 

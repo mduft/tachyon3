@@ -29,6 +29,8 @@ extern void srand(unsigned seed);
 
 static size_t mapped_pages;
 static size_t pmem_fail_after = (size_t)-1;
+static size_t freed_pages;
+static bool map_fail;
 
 phys_addr_t pmem_alloc(size_t length, off_t align) {
     if(mapped_pages >= pmem_fail_after)
@@ -36,7 +38,13 @@ phys_addr_t pmem_alloc(size_t length, off_t align) {
     return 0x1000 * (++mapped_pages);
 }
 
+void pmem_free(phys_addr_t phys, size_t length) {
+    freed_pages += length / 4096;
+}
+
 bool vmem_map(spc_t spc, phys_addr_t phys, void* virt, uint32_t flags) {
+    if(map_fail)
+        return false;
     return mprotect(virt, 4096, PROT_READ | PROT_WRITE) == 0;
 }
 
@@ -138,6 +146,17 @@ static int test_out_of_memory(void) {
     return 0;
 }
 
+static int test_initial_mapping_failure(void) {
+    CHECK(heap_setup() == 0);
+    heap_t other = {.start = ARENA_ADDR, .end = ARENA_ADDR + ARENA_SIZE, .space = 1};
+    size_t before = freed_pages;
+    map_fail = true;
+    bool result = heap_init(&other);
+    map_fail = false;
+    CHECK(!result && freed_pages == before + 1);
+    return 0;
+}
+
 static int test_realloc(void) {
     CHECK(heap_setup() == 0);
 
@@ -219,7 +238,7 @@ static int test_stress(void) {
 }
 
 int main(void) {
-    if(test_basic() || test_growth() || test_zero_size() || test_out_of_memory() || test_realloc() ||
+    if(test_basic() || test_growth() || test_zero_size() || test_out_of_memory() || test_initial_mapping_failure() || test_realloc() ||
        test_invalid_free() || test_stress())
         return 1;
     printf("Host heap tests passed\n");

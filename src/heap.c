@@ -183,6 +183,7 @@ bool heap_init(heap_t* heap) {
 
     if(!vmem_map(heap->space, phys, (void*)heap->start, heap->pg_fl)) {
         error("error in heap: cannot map virtual memory!\n");
+        pmem_free(phys, PAGE_SIZE_4K);
         return false;
     }
 
@@ -191,7 +192,7 @@ bool heap_init(heap_t* heap) {
     heap->state.valid = true;
 
     // now add the mapping for later.
-    if(heap->pg_fl & PG_GLOBAL)
+    if((heap->pg_fl & PG_GLOBAL) && heap->start != KHEAP_START)
         vmem_mgmt_add_global_mapping(phys, (void*)heap->start, heap->pg_fl);
 
     return true;
@@ -246,7 +247,7 @@ void* heap_alloc(heap_t* heap, size_t bytes) {
                     heap->state.vmem_mark += PAGE_SIZE_4K;
                     HEAP_BL_SET(block, sz + (PAGE_SIZE_4K * (i + 1)), 0);
 
-                    if(heap->pg_fl & PG_GLOBAL)
+                    if((heap->pg_fl & PG_GLOBAL) && heap->start != KHEAP_START)
                         vmem_mgmt_add_global_mapping(phys, target, heap->pg_fl);
                 }
             }

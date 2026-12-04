@@ -114,6 +114,7 @@ void vmem_mgmt_clobber_spc(spc_t space);
  * have to specify a target address space.
  */
 void vmem_mgmt_add_global_mapping(phys_addr_t phys, void* virt, uint32_t flags);
+bool vmem_mgmt_remove_global_mapping(void* virt);
 
 /**
  * Dumps the mappings that the given space contains.

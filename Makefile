@@ -7,7 +7,7 @@
 
 all: all-kernel all-tools all-libs all-apps
 
-.PHONY: all test test-fault test-boot-o2 test-matrix check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
+.PHONY: all test test-fault test-reap test-bundle-fail test-boot-o2 test-matrix check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
 
 all-tools:
 	@for mf in $$(find $(SOURCEDIR)/tools/apps -name Makefile); do $(MAKE) -f $${mf}; done
@@ -24,6 +24,32 @@ all-apps: all-libs
 
 include config/config.mk
 
+USER_BUILD := $(SOURCEDIR)/.build/user/$(ARCH)
+HELLO_ELF := $(USER_BUILD)/hello.elf
+HELLO_BUNDLE := $(USER_BUILD)/hello.tapp
+USER_LIB := $(USER_BUILD)/libu.a
+all-apps: $(HELLO_BUNDLE)
+USER_FLAGS := -std=gnu99 -Wall -Wextra -Werror -ffreestanding -fno-pie -fno-stack-protector \
+	-fno-asynchronous-unwind-tables -mno-red-zone -mno-sse -I$(SOURCEDIR)/src -I$(SOURCEDIR)/libs/libu
+-include $(USER_BUILD)/hello.d $(USER_BUILD)/umain.d
+
+$(USER_BUILD)/hello.o: apps/hello/hello.c libs/libu/libu.h
+	@mkdir -p "$(dir $@)"
+	$(CC) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
+
+$(USER_BUILD)/umain.o: libs/libu/umain.c libs/libu/libu.h
+	@mkdir -p "$(dir $@)"
+	$(CC) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
+
+$(USER_LIB): $(USER_BUILD)/umain.o
+	$(AR) rcs "$@" "$<"
+
+$(HELLO_ELF): $(USER_BUILD)/hello.o $(USER_LIB) config/user-x86_64.ld
+	$(LD) -T config/user-x86_64.ld -z max-page-size=0x1000 -u umain -o "$@" $(filter %.o %.a,$^)
+
+$(HELLO_BUNDLE): $(HELLO_ELF) tools/bundle.py
+	python3 tools/bundle.py hello "$<" "$@"
+
 HOST_CC ?= gcc
 # sanitizers are used when the host toolchain supports them.
 HOST_SANITIZE ?= $(shell echo 'int main(void){return 0;}' | $(HOST_CC) -fsanitize=undefined -x c - -o /dev/null 2>/dev/null && echo -g -fsanitize=undefined -fno-sanitize-recover=undefined)
@@ -34,7 +60,7 @@ BOOT_TEST_TIMEOUT ?= 30
 BOOT_TEST_ISO_TIMEOUT ?= 90
 QEMU ?= qemu-system-x86_64
 
-test: test-host test-layout test-runner test-boot test-iso test-fault test-boot-o2
+test: test-host test-layout test-runner test-boot test-iso test-fault test-reap test-bundle-fail test-boot-o2
 
 # full local gate: tests, a normal (non-test) kernel build, lint, and the boot tests again under the
 # system QEMU when it differs from the toolchain one (catches QEMU version dependent behavior).
@@ -64,7 +90,7 @@ hooks:
 	@echo "installed pre-push hook running 'make check'"
 
 BOOT_TEST_ISO := $(BOOT_TEST_DIR)/$(notdir $(KERNEL))-grub2.iso
-BOOT_TEST_MARKERS := TACHYON_TEST_USER_SYSCALL
+BOOT_TEST_MARKERS := TACHYON_TEST_USER_SYSCALL TACHYON_TEST_BUNDLE_APP TACHYON_TEST_FORMAT_%s TACHYON_TEST_REAPED
 
 $(HOST_TEST): tests/host.c src/list.c src/bmap.c src/mem.c src/string.c src/char.c src/trim.c src/path.c $(wildcard src/*.h)
 	@mkdir -p "$(dir $@)"
@@ -84,10 +110,17 @@ $(HOST_PMEM_TEST): tests/host-pmem.c src/pmem.c src/bmap.c src/mem.c $(wildcard 
 		$(HOST_SANITIZE) -Wl,--defsym=_core_lma_ebss=0x200000 \
 		tests/host-pmem.c src/pmem.c src/bmap.c src/mem.c -o "$@"
 
-test-host: $(HOST_TEST) $(HOST_HEAP_TEST) $(HOST_PMEM_TEST)
+HOST_IMAGE_TEST := $(SOURCEDIR)/.build/tests/host-image-tests
+$(HOST_IMAGE_TEST): tests/host-image.c src/image.c src/rd_image.c src/mem.c src/string.c $(wildcard src/*.h)
+	@mkdir -p "$(dir $@)"
+	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
+		$(HOST_SANITIZE) tests/host-image.c src/image.c src/rd_image.c src/mem.c src/string.c -o "$@"
+
+test-host: $(HOST_TEST) $(HOST_HEAP_TEST) $(HOST_PMEM_TEST) $(HOST_IMAGE_TEST)
 	@"$(HOST_TEST)"
 	@"$(HOST_HEAP_TEST)"
 	@"$(HOST_PMEM_TEST)"
+	@"$(HOST_IMAGE_TEST)"
 
 test-layout:
 	@mkdir -p "$(SOURCEDIR)/.build/tests"
@@ -133,13 +166,44 @@ test-fault: all-kernel
 		BOOT_APPEND="-boottest=$$name" BOOT_EXPECT_STATUS=$$status BOOT_ALLOW_ERRORS=1 \
 		bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" \
 		"$(BOOT_TEST_TIMEOUT)" "$$@"; }; \
-	run user-null 33 '$(FAULT_PGFLT)' '$(FAULT_ABORT)'; \
-	run user-kernel-read 33 'present page \(0x[0-9a-f]+\) not accessible in user mode' '$(FAULT_ABORT)'; \
-	run user-bad-syscall 33 'unhandled system call 99' TACHYON_TEST_USER_SYSCALL; \
-	run user-bad-pointer 33 '$(FAULT_ABORT)'; \
+	run user-null 33 '$(FAULT_PGFLT)' '$(FAULT_ABORT)' TACHYON_TEST_REAPED; \
+	run user-kernel-read 33 'present page \(0x[0-9a-f]+\) not accessible in user mode' '$(FAULT_ABORT)' TACHYON_TEST_REAPED; \
+	run user-bad-syscall 33 'unhandled system call 99' TACHYON_TEST_USER_SYSCALL TACHYON_TEST_REAPED; \
+	run user-bad-pointer 33 '$(FAULT_ABORT)' TACHYON_TEST_REAPED; \
+	run user-kernel-pointer 33 '$(FAULT_ABORT)' TACHYON_TEST_REAPED; \
 	run kernel-null 35 TACHYON_TEST_FAULT_BEGIN '$(FAULT_PGFLT)' 'thread [0-9]+ in process 0 aborted!'; \
 	run kernel-stack 35 TACHYON_TEST_FAULT_BEGIN 'thread [0-9]+ in process 0 aborted!'; \
 	run kernel-fatal 35 TACHYON_TEST_FAULT_BEGIN 'fatal: deliberate fatal error' 'tachyon aborted\.'
+
+test-reap: all-kernel
+	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \
+		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg"
+	@BOOT_APPEND="-boottest=reap-wait" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_USER_SYSCALL TACHYON_TEST_REAPED
+	@BOOT_APPEND="-boottest=reap-fault-wait" BOOT_ALLOW_ERRORS=1 \
+		bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		'$(FAULT_ABORT)' TACHYON_TEST_USER_SYSCALL TACHYON_TEST_REAPED
+	@BOOT_APPEND="-boottest=reap-busy" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_USER_SYSCALL TACHYON_TEST_BUSY_DONE TACHYON_TEST_REAPED
+	@BOOT_APPEND="-boottest=reap-repeat" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_USER_SYSCALL TACHYON_TEST_BUNDLE_APP TACHYON_TEST_REAPED
+
+test-bundle-fail: all-kernel
+	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \
+		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg"
+	@mkdir -p "$(BOOT_TEST_DIR)/bad-bundle"
+	@$(RD) c "$(BOOT_TEST_DIR)/bad-bundle/missing.rd" README
+	@printf 'invalid bundle' > "$(BOOT_TEST_DIR)/bad-bundle/hello.tapp"
+	@$(RD) c "$(BOOT_TEST_DIR)/bad-bundle/invalid.rd" "$(BOOT_TEST_DIR)/bad-bundle/hello.tapp"
+	@set -e; for image in missing invalid; do \
+		BOOT_APPEND="-boottest=bundle-fail" BOOT_ALLOW_ERRORS=1 \
+		bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" \
+			"$(BOOT_TEST_DIR)/bad-bundle/$$image.rd" "$(BOOT_TEST_TIMEOUT)"; \
+	done
 
 # boots the isolated test kernel over varying RAM sizes and CPU counts, and repeats each
 # configuration to catch timing dependent flakiness (not part of make check).
@@ -229,7 +293,7 @@ $(KERNEL).dbg: $(KERNEL)
 	@touch "$@"
 
 $(KERNEL).rd: all-tools all-apps
-	@$(RD) c $(KERNEL).rd README LICENSE
+	@$(RD) c $(KERNEL).rd README LICENSE $(HELLO_BUNDLE)
 	@printf "ramdisk ready:\n"
 	@$(RD) t $(KERNEL).rd | while read line; do echo "  $$line"; done
 
@@ -405,7 +469,7 @@ $(GRUB2_PXE):
 	@mknet=$$(type -p grub-mknetdir); test -x "$${mknet}" || { echo "grub-mknetdir not found!"; exit 1; }; \
 	 $${mknet} --net-directory=$(BUILDDIR);
 
-$(GRUB2_ISO): $(GRUB2_CFG) $(KERNEL)
+$(GRUB2_ISO): $(GRUB2_CFG) $(KERNEL) $(KERNEL).rd
 	@-rm -f "$@"
 	@mkresc=$$(type -p grub-mkrescue); test -x "$${mkresc}" || { echo "grub-mkrescue not found!"; exit 1; }; \
 	 $${mkresc} -o "$@" --modules="biosdisk iso9660 multiboot" $(BUILDDIR)

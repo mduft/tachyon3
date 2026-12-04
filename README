@@ -60,6 +60,43 @@ To build the documentation, you need doxygen installed on the
 host. Simply call "doxygen" in the top-level source dir, which
 will create the documentation in the .doc subdirectory.
 
+Applications:
+=============
+
+The initial application is built as `.build/user/x86_64/hello.elf`, wrapped
+in `hello.tapp`, and included in the Multiboot ramdisk. Both direct QEMU and
+GRUB ISO boots load and start it in a separate user address space. The
+freestanding `libu.a` is linked into the executable; no Linux ABI, dynamic
+linker, host libc, or shared application library is required.
+
+Bundle version 1 is a little-endian 52-byte header followed by one static
+ELF64 image: five 32-bit fields (magic `0x31425054`, bundle version, user ABI
+version, image offset, image size), then a 32-byte NUL-terminated name.
+`tools/bundle.py` creates it. The ramdisk is only a transport for this bundle,
+not the bundle format. This first format has no assets, private shared
+libraries, capability declarations, signatures, or module support.
+
+ABI version 1 uses `src/uapi_abi.h` and an x86-64 System V function-call
+convention. The ELF entry is a function taking a pointer to a read-only UAPI
+descriptor; the kernel trampoline calls it and exits the thread when it
+returns. `libu` supplies `umain`, calls `main(void)`, and provides `ulog`.
+There are no arguments, environment, or exit status yet. `SysLog` accepts a
+NUL-terminated user string of at most 511 bytes and treats it as data, not a
+format string.
+
+`config/user-x86_64.ld` places static ET_EXEC load segments in the reserved
+range `[0x400000, 0x4000000)`; heap, stack and UAPI have separate ranges.
+The loader rejects unsupported headers, overlapping pages, writable-executable
+segments and out-of-range data. Read-only and user page permissions are set,
+but NX is not yet enabled, so non-executable pages are not enforced. The
+kernel reaps exited or faulted threads from a dedicated lifecycle thread after
+switching away, and frees a user process when its last thread is reaped. Once startup
+is complete and no user processes remain, it disables interrupts and halts
+the BSP; this is not a power-off. A waiting user thread keeps its process
+alive. Scheduling currently uses only the BSP; future SMP scheduling requires
+cross-CPU coordination before reaping or shutdown. This is not yet a
+production isolation or capability implementation.
+
 Local verification:
 ===================
 
@@ -77,6 +114,8 @@ Do not run it automatically just to execute the checks.
     make test-boot      # build and run a separate test kernel in headless QEMU
     make test-iso       # same boot test through a GRUB ISO
     make test-fault     # deliberate user/kernel faults (-boottest=<scenario>)
+    make test-reap      # reaping, waiting/busy threads and repeated process cleanup
+    make test-bundle-fail # missing and malformed bundle boot paths
     make test           # run all of the above
     make test-boot-o2   # boot test with an optimized (-O2) kernel
     make test-matrix    # boot over RAM/CPU combinations, repeated (not in check)
@@ -96,7 +135,8 @@ normal kernel's build flags. The test only passes when a scheduled kernel
 test thread emits its success marker, QEMU exits with the expected status,
 and no kernel errors were logged. Timeouts, errors, early exits and missing
 markers fail. Failure logs are retained in the printed temporary directory.
-The tests do not cover the user-mode application path or ISO boot.
+The boot and ISO tests require a marker from the packaged application and
+verify that its thread exits.
 
 For headless debugging, first build the test kernel with make test-boot
 (the kernel is still available if the subsequent boot check fails), then

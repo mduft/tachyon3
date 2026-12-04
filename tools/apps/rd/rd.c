@@ -9,6 +9,7 @@
 #include <sys/sendfile.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
 
 #define PACKED __attribute__((__packed__))
 #include "../../../src/rd.h"
@@ -31,6 +32,36 @@ int create(char* name, int nfiles, char** filenames);
 int extract(char* name, int test);
 
 int verbose = 0;
+
+static int write_all(int fd, void const* data, size_t size) {
+    char const* p = data;
+    while(size) {
+        ssize_t n = write(fd, p, size);
+        if(n < 0 && errno == EINTR)
+            continue;
+        if(n <= 0) {
+            if(n == 0) errno = EIO;
+            return -1;
+        }
+        p += n;
+        size -= (size_t)n;
+    }
+    return 0;
+}
+
+static int copy_all(int target, int source, size_t size) {
+    while(size) {
+        ssize_t n = sendfile(target, source, NULL, size);
+        if(n < 0 && errno == EINTR)
+            continue;
+        if(n <= 0) {
+            if(n == 0) errno = EIO;
+            return -1;
+        }
+        size -= (size_t)n;
+    }
+    return 0;
+}
 
 int main(int argc, char ** argv) {
     if(argc < 3) {
@@ -60,26 +91,22 @@ int main(int argc, char ** argv) {
 }
 
 int create(char* name, int nfiles, char** filenames) {
-    int i, pos = 0;
+    int i;
+    uint64_t pos = 0;
     rd_header_t hdr = { RD_MAGIC, sizeof(rd_header_t), nfiles };
 
     LOG("creating image (nfiles=%d)\n", nfiles);
 
-    int target = open(name, O_CREAT | O_WRONLY, 0664);
+    int target = open(name, O_CREAT | O_WRONLY | O_TRUNC, 0664);
     CHECK_CALL(target, "open target file");
 
-    ssize_t bw = write(target, &hdr, sizeof(hdr));
+    int bw = write_all(target, &hdr, sizeof(hdr));
     CHECK_CALL(bw, "write header");
     pos += sizeof(hdr);
     
     for(i = 0; i < nfiles; ++i) {
         struct stat sbuf;
         rd_file_t fhdr;
-
-        if(strlen(filenames[i]) > (sizeof(fhdr.name) - 1)) {
-            printf("filename too long: %s\n", filenames[i]);
-            return ERR_FILENAME;
-        }
 
         // retrieve file size of source.
         int res = stat(filenames[i], &sbuf);
@@ -96,6 +123,15 @@ int create(char* name, int nfiles, char** filenames) {
         if(slash) {
             basename = slash + 1;
         }
+        if(strlen(basename) > sizeof(fhdr.name) - 1) {
+            printf("filename too long: %s\n", basename);
+            return ERR_FILENAME;
+        }
+        if(sbuf.st_size < 0 || (uint64_t)sbuf.st_size > UINT32_MAX ||
+           pos + sizeof(fhdr) + (uint64_t)sbuf.st_size > UINT32_MAX) {
+            printf("image too large: %s\n", filenames[i]);
+            return ERR_HDRSIZE;
+        }
 
         // fill out all file header fields.
         fhdr.hdr_size = sizeof(rd_file_t);
@@ -106,20 +142,21 @@ int create(char* name, int nfiles, char** filenames) {
         LOG("adding: %s (%d bytes @ 0x%x)\n", basename, fhdr.size, fhdr.start);
 
         // write file header to target
-        bw = write(target, &fhdr, sizeof(fhdr));
+        bw = write_all(target, &fhdr, sizeof(fhdr));
         CHECK_CALL(bw, "write file header");
 
         // now open source file and copy over to other fd.
         int source = open(filenames[i], O_RDONLY);
         CHECK_CALL(source, "open source file");
 
-        bw = sendfile(target, source, NULL, fhdr.size);
+        bw = copy_all(target, source, fhdr.size);
         CHECK_CALL(bw, "copy source file to target");
         close(source);
 
         pos = pos + sizeof(fhdr) + fhdr.size;
     }
     close(target);
+    return 0;
 }
 
 #define TEST(str, ...) if(test) { printf(str, __VA_ARGS__); } else { LOG(str, __VA_ARGS__); }
@@ -171,5 +208,6 @@ int extract(char* name, int test) {
     }
 
     close(source);
+    return 0;
 }
 

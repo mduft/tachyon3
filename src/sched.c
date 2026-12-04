@@ -13,9 +13,12 @@
 #include "process.h"
 #include "systime.h"
 #include "mem.h"
+#include "uapi.h"
 
 static list_t* _sched_queues[PrioMaxPrio];
 static spinlock_t _sched_lock;
+static thread_t* _terminated;
+static thread_t* _lifecycle;
 
 static bool sched_syscall_handler(interrupt_t* state) {
     switch(sysc_get_call(state)) {
@@ -64,7 +67,10 @@ static void sched_remove_unlocked(thread_t* thread) {
 }
 
 static thread_t* sched_choose() {
-    for(priority_t i = PrioKernel; i < PrioMaxPrio; --i) {
+    if(_terminated && _lifecycle && _lifecycle != thr_current() &&
+       _lifecycle->state == Runnable)
+        return _lifecycle;
+    for(int i = PrioKernel; i >= PrioIdle; --i) {
         list_node_t* node = list_begin(_sched_queues[i]);
 
         // TODO: check priorities!
@@ -93,7 +99,7 @@ void sched_schedule() {
         switch(old->state) {
         case Runnable:
             // don't stop if the thread still has time!
-            if(old->preempt_at > systime()) {
+            if(old->preempt_at > systime() && !(_terminated && old != _lifecycle)) {
                 goto done;
             }
             break;
@@ -110,7 +116,7 @@ void sched_schedule() {
     // BUG: this algorithm will start to choose the idle thread when
     // only one other thread is remaining runnable.
 
-    thread_t* thr = sched_choose(old);
+    thread_t* thr = sched_choose();
 
     if(thr) {
         trace("switching: %d:%d (%d)\n", thr->parent->id, thr->id, thr->priority);
@@ -120,8 +126,16 @@ void sched_schedule() {
         thr_switch(thr);
         sched_remove_unlocked(thr);
 
-        if(old)
-            sched_add_unlocked(old);
+        if(old) {
+            if(old->state == Exited || old->state == Aborting) {
+                old->reap_next = _terminated;
+                _terminated = old;
+                if(_lifecycle)
+                    _lifecycle->state = Runnable;
+            } else {
+                sched_add_unlocked(old);
+            }
+        }
 
         goto done;
     }
@@ -135,6 +149,38 @@ void sched_schedule() {
 
   done:
     spl_unlock(&_sched_lock);
+}
+
+void sched_set_lifecycle(thread_t* thread) {
+    spl_lock(&_sched_lock);
+    _lifecycle = thread;
+    spl_unlock(&_sched_lock);
+}
+
+void sched_lifecycle_wait(void) {
+    /* spl_lock may re-enable interrupts before releasing the scheduler lock. */
+    intr_disable();
+    spl_lock(&_sched_lock);
+    if(thr_current() != _lifecycle)
+        fatal("only the lifecycle thread may wait for cleanup\n");
+    bool wait = !_terminated;
+    if(wait)
+        _lifecycle->state = Waiting;
+    spl_unlock(&_sched_lock);
+    intr_enable(true);
+    if(wait)
+        uapi_sysc_call(SysSchedule, 0, 0);
+}
+
+thread_t* sched_take_terminated(void) {
+    intr_disable();
+    spl_lock(&_sched_lock);
+    thread_t* thread = _terminated;
+    if(thread)
+        _terminated = thread->reap_next;
+    spl_unlock(&_sched_lock);
+    intr_enable(true);
+    return thread;
 }
 
 void sched_yield() {

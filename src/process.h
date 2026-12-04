@@ -28,7 +28,7 @@ typedef struct _tag_process_t {
 /**
  * The core process. This is the kernel's one and only process
  */
-extern process_t* const core;
+extern process_t* core;
 
 /**
  * Creates a new process descriptor within the given
@@ -51,7 +51,16 @@ process_t* prc_new(spc_t space, priority_t priority);
  * @param prc the process to delete
  * @return always NULL
  */
-process_t* prc_delete(process_t* prc);
+process_t* prc_destroy(process_t* prc);
+
+/** Enable shutdown after initial process creation has completed. */
+void prc_enable_shutdown(void);
+
+/** Atomically prevent further process creation if only the kernel remains. */
+bool prc_begin_shutdown(void);
+
+/** Number of processes other than the kernel, including those being created or destroyed. */
+size_t prc_user_count(void);
 
 /**
  * Retrieves the next valid thread-id for the given

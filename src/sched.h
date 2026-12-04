@@ -55,6 +55,15 @@ void sched_add(thread_t* thread);
  */
 void sched_remove(thread_t* thread);
 
+/** Take one terminated thread after the scheduler switched away from it. */
+thread_t* sched_take_terminated(void);
+
+/** Register the waiting lifecycle thread as the deferred cleanup worker. */
+void sched_set_lifecycle(thread_t* thread);
+
+/** Park the lifecycle thread until another terminated thread is queued. */
+void sched_lifecycle_wait(void);
+
 /**
  * Makes a thread wait on a specified object id. object id
  * may be an arbitrary value. A call to sched_wake with the

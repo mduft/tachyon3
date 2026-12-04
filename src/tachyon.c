@@ -25,11 +25,13 @@
 #include "ioapic.h"
 #include "tmr.h"
 #include "idle.h"
+#include "lifecycle.h"
 #include "uapi.h"
 #include "vfs.h"
 #include "path.h"
 #include "cmd.h"
 #include "boottest.h"
+#include "app.h"
 
 #include "vmem_mgmt.h"
 
@@ -60,13 +62,16 @@ void test_thr(uapi_desc_t const* uapi) {
     info("quitting...\n");
 }
 
+static char const SECTION(SECT_USER_DATA) test_hello[] = "hello userspace\n";
+static char const SECTION(SECT_USER_DATA) test_quit[] = "quitting...\n";
+static char const SECTION(SECT_USER_DATA) test_survived[] = "still here?!\n";
 void SECTION(SECT_USER_CODE) test_thr2(uapi_desc_t const* uapi) {
     for(int i = 0; i < 1000; ++i) {
-        uapi->syscall(SysLog, Info, (uintptr_t)"hello userspace\n");
+        uapi->syscall(SysLog, Info, (uintptr_t)test_hello);
     }
-    uapi->syscall(SysLog, Info, (uintptr_t)"quitting...\n");
+    uapi->syscall(SysLog, Info, (uintptr_t)test_quit);
     uapi->syscall(SysThrExit, 0, 0);
-    uapi->syscall(SysLog, Error, (uintptr_t)"still here?!\n");
+    uapi->syscall(SysLog, Error, (uintptr_t)test_survived);
     return;
 }
 // -- TESTTEST
@@ -131,8 +136,7 @@ void boot() {
 
     /* initialize the core process with the current address
      * space, and other relevant data. */
-    process_t** pcore = (process_t**)&core;
-    *pcore = prc_new(spc_current(), PrioKernel);
+    core = prc_new(spc_current(), PrioKernel);
 
     if(!core)
         fatal("failed to create core process\n");
@@ -172,39 +176,19 @@ static void boot_next() {
         locals.pmem.free_pages, (locals.pmem.free_pages * PMEM_PAGESIZE) / 1024);
 
     idle_init();
+    lifecycle_init();
 
     /* initialize virtual filesystem support */
     vfs_init();
 
 #ifdef TACHYON_TEST_BOOT
     boottest_start();
-
-    locals.init->state = Exited;
-    sched_start();
-    fatal("boot test: scheduler returned\n");
 #else
-    // TODO: kick off initial threads.
-    // TEST
-    for(size_t i = 0; i < 2; ++i) {
-        thread_t* thr = thr_create(core, test_thr, IsolationKernel);
-        sched_add(thr);
-    }
-
-    // a user space process... :)
-    process_t* uproc = prc_new(spc_new(), PrioNormal);
-    thread_t* thr = thr_create(uproc, test_thr2, IsolationUser);
-    thr->priority=PrioKernel; // tmp - scheduler only chooses kernel currently
-    sched_add(thr);
-
-    path_t* p = path_create("/this/is/a/path", &kheap);
-    info("path joined: %s\n", path_string(p));
-
-    // END TEST
-
-    // and start the scheduler.
+    if(!app_start("hello.tapp"))
+        fatal("cannot launch initial application\n");
+#endif
+    prc_enable_shutdown();
     locals.init->state = Exited;
     sched_start();
-
     fatal("kernel ended unexpectedly.\n");
-#endif
 }

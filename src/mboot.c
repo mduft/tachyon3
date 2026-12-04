@@ -122,6 +122,10 @@ static void mboot_unmap(void* mapped) {
     vmem_unmap(spc_current(), mapped);
 }
 
+static bool mboot_modules_fit(mboot_info_t const* mbi) {
+    return mbi->mods_cnt <= (PAGE_SIZE_4K - ALIGN_RST(mbi->mods_addr, PAGE_SIZE_4K)) / sizeof(mboot_mod_t);
+}
+
 static void mboot_pmem_protect() {
     if(boot_state.ax != MBOOT_MAGIC) {
         return;
@@ -136,13 +140,18 @@ static void mboot_pmem_protect() {
 
     if(mbi->flags & MBOOT_FL_MODS) {
         if(mbi->mods_cnt > 0) {
-            pmem_reserve(ALIGN_DN(mbi->mods_addr, PMEM_PAGESIZE), mbi->mods_cnt * sizeof(mboot_mod_t));
+            if(!mboot_modules_fit(mbi))
+                fatal("multiboot module table crosses a page boundary\n");
+            pmem_reserve(ALIGN_DN(mbi->mods_addr, PMEM_PAGESIZE),
+                ALIGN_RST(mbi->mods_addr, PMEM_PAGESIZE) + mbi->mods_cnt * sizeof(mboot_mod_t));
             register unsigned int i;
             register mboot_mod_t* mod = (mboot_mod_t*)mboot_map(mbi->mods_addr);
             for(i = 0; i < mbi->mods_cnt; ++i, ++mod) {
-                pmem_reserve(ALIGN_DN(mod->start, PMEM_PAGESIZE), mod->end - mod->start);
+                if(mod->end > mod->start)
+                    pmem_reserve(ALIGN_DN(mod->start, PMEM_PAGESIZE),
+                        ALIGN_UP((uintptr_t)mod->end, PMEM_PAGESIZE) - ALIGN_DN(mod->start, PMEM_PAGESIZE));
             }
-            mboot_unmap(mod);
+            mboot_unmap((void*)((uintptr_t)mod - i * sizeof(*mod)));
         }
     }
 
@@ -173,7 +182,8 @@ static void mboot_pmem_init() {
     mboot_unmap(mbi);
 }
 
-rd_header_t* mboot_find_rd() {
+rd_header_t* mboot_find_rd(size_t* length) {
+    *length = 0;
     if(boot_state.ax != MBOOT_MAGIC) {
         return NULL;
     }
@@ -183,15 +193,23 @@ rd_header_t* mboot_find_rd() {
     rd_header_t* result = NULL;
     if(mbi->flags & MBOOT_FL_MODS) {
         if(mbi->mods_cnt > 0) {
+            if(!mboot_modules_fit(mbi))
+                fatal("multiboot module table crosses a page boundary\n");
             uint32_t i;
             trace("mods_addr: %p\n", mbi->mods_addr);
             register mboot_mod_t* mod = (mboot_mod_t*)mboot_map(mbi->mods_addr);
             for(i = 0; i < mbi->mods_cnt; ++i, ++mod) {
+                if(mod->end <= mod->start || mod->end - mod->start < sizeof(rd_header_t))
+                    continue;
+                if(ALIGN_RST(mod->start, PAGE_SIZE_4K) > PAGE_SIZE_4K - sizeof(uint32_t))
+                    continue;
                 void* mapped = mboot_map(mod->start);
+                if(!mapped)
+                    continue;
                 if(((rd_header_t*)mapped)->magic == RD_MAGIC) {
                     size_t sz = mod->end - mod->start;
-                    trace("found rd at %p, nfiles=%d, size=%d bytes\n", 
-                        mod->start, ((rd_header_t*)mapped)->num_files, sz);
+                    uintptr_t offset = ALIGN_RST(mod->start, PAGE_SIZE_4K);
+                    trace("found rd at %p, size=%d bytes\n", mod->start, sz);
                     if(sz > (RD_VSZ - PAGE_SIZE_4K)) {
                         fatal("rd too large to be mapped: %d bytes!\n", sz);
                     }
@@ -214,7 +232,11 @@ rd_header_t* mboot_find_rd() {
                         virt += PAGE_SIZE_4K;
                     }
 
-                    return (rd_header_t*)(RD_VIRTUAL + ALIGN_RST(mod->start, PAGE_SIZE_4K));
+                    *length = sz;
+                    mboot_unmap(mapped);
+                    mboot_unmap((void*)((uintptr_t)mod - i * sizeof(*mod)));
+                    mboot_unmap(mbi);
+                    return (rd_header_t*)(RD_VIRTUAL + offset);
                 }
                 mboot_unmap(mapped);
             }

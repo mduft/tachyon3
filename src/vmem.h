@@ -74,6 +74,9 @@ phys_addr_t vmem_unmap(spc_t spc, void* virt);
  */
 phys_addr_t vmem_resolve(spc_t spc, void* virt);
 
+/** Whether a 4K page is present and accessible in user mode at every level. */
+bool vmem_user_readable(spc_t spc, uintptr_t virt);
+
 /**
  * Destroys all virtual mappings in an address space, freeing
  * all mapped physical memory. As an exception, the kernel

@@ -49,8 +49,13 @@ Rules that protect the kernel from silent breakage. Details live in the code.
 - No SSE/FPU, no red zone in kernel code; keep the existing compile flags.
 - Inline assembly must declare all clobbers/outputs (a bad `rdtsc` once produced
   garbage timestamps and broke timers).
-- Threads are not freed on exit and the scheduler runs only kernel-priority
-  threads; do not assume otherwise.
+- The lifecycle thread reaps terminated threads only after their interrupt
+  handler has returned. This relies on scheduling only the BSP; AP scheduling
+  requires cross-CPU quiescence before freeing thread contexts and address spaces.
+- The lifecycle thread waits until cleanup is pending; the idle thread only waits
+  for interrupts. The scheduler prioritizes pending cleanup, then considers
+  runnable priorities in descending order; higher-priority threads can starve
+  lower priorities.
 
 ## Tooling
 - Use the system `gdb` for QEMU sessions; the toolchain gdb cannot parse QEMU's

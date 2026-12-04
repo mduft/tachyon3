@@ -48,7 +48,12 @@ thread_t* thr_create(process_t* parent, thread_start_t entry, thread_isolation_t
 
     thr->id = prc_next_tid(parent);
     thr->parent = parent;
+    thr->isolation = isolation;
     thr->context = kheap_alloc(sizeof(thr_context_t));
+    if(!thr->context) {
+        kheap_free(thr);
+        return NULL;
+    }
     thr->priority = parent->priority;
 
     memset(thr->context, 0, sizeof(thr_context_t));
@@ -66,6 +71,11 @@ thread_t* thr_create(process_t* parent, thread_start_t entry, thread_isolation_t
     }
 
     thr->stack = stka_alloc(thr->stka);
+    if(!thr->stack) {
+        kheap_free(thr->context);
+        kheap_free(thr);
+        return NULL;
+    }
     thr->state = Runnable;
 
     thr->context->state.rip = (uintptr_t)uapi_thr_trampoline;
@@ -73,20 +83,22 @@ thread_t* thr_create(process_t* parent, thread_start_t entry, thread_isolation_t
     thr->context->state.rflags = FL_IF; // enable interrupts when starting thread.
     thr->context->state.rsp = thr->stack->top - (sizeof(uintptr_t) * 2);
     thr->context->thread = thr;
+    prc_add_thread(parent, thr);
 
     return thr;
 }
 
 thread_t* thr_delete(thread_t* thr) {
+    if(!thr)
+        return NULL;
+    prc_remove_thread(thr->parent, thr);
     if(thr->context) {
         kheap_free(thr->context);
     }
     if(thr->stack) {
         stka_free(thr->stka, thr->stack);
     }
-    if(thr) {
-        kheap_free(thr);
-    }
+    kheap_free(thr);
 
     return NULL;
 }

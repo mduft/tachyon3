@@ -5,15 +5,9 @@
 
 #include "tachyon.h"
 #include "intr.h"
+#include "uapi_abi.h"
 
 #define SYSC_INTERRUPT  50
-
-typedef enum {
-    SysSchedule,    /**< re-schedule, no parameters */
-    SysYield,       /**< yield current thread */
-    SysThrExit,     /**< abort thread */
-    SysLog,         /**< access to the kernel logging */
-} syscall_t;
 
 /** handler callback for syscall */
 typedef uintptr_t (*syscall_handler_t)(syscall_t call, uintptr_t param0, uintptr_t param1);

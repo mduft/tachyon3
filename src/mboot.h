@@ -11,4 +11,4 @@
  * Tries to find an initial RAM disc from the multiboot header
  * passed to the kernel upon boot
  */
-rd_header_t* mboot_find_rd();
+rd_header_t* mboot_find_rd(size_t* length);

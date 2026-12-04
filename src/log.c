@@ -7,6 +7,9 @@
 #include "spl.h"
 #include "intr.h"
 #include "syscall.h"
+#include "vmem.h"
+#include "spc.h"
+#include "thread.h"
 
 #define MAX_LOG_DESTINATIONS     32
 #define MAX_LOG_WRITE_BUFFER     1024       /*< max log buffer, ATTENTION, this creates a large stack frame!! */
@@ -216,8 +219,23 @@ static void log_format_message(char* buf, size_t len, char const* fmt, va_list a
 }
 
 uintptr_t log_handle_write_syscall(syscall_t call, log_level_t level, char const* str) {
-    log_write(level, str);
-    return 0;
+    char message[512];
+    uintptr_t addr = (uintptr_t)str;
+    for(size_t i = 0; i < sizeof(message); ++i) {
+        if(addr + i < addr || ((i == 0 || ((addr + i) & 0xfff) == 0) &&
+                !vmem_user_readable(spc_current(), addr + i))) {
+            error("invalid user log pointer\n");
+            thr_abort(thr_current());
+            return (uintptr_t)-1;
+        }
+        message[i] = str[i];
+        if(!message[i]) {
+            log_write(level, "%s", message);
+            return 0;
+        }
+    }
+    error("user log message exceeds limit\n");
+    return (uintptr_t)-1;
 }
 
 bool log_syscall_handler(interrupt_t* state) {

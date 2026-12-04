@@ -8,6 +8,7 @@
 #include "mem.h"
 #include "list.h"
 #include "kheap.h"
+#include "spc.h"
 
 #include "paging.h"
 
@@ -229,29 +230,41 @@ bool vmem_mgmt_make_glob_spc(spc_t space) {
     uintptr_t ng_flags = (PG_KFLAGS & ~PG_GLOBAL);
 
     memset(pml4, 0, PAGE_SIZE_4K);
+    /* Share the kernel heap's page-table subtree so future heap growth is
+     * visible in address spaces that already exist. */
+    uintptr_t* current = (uintptr_t*)vmem_mgmt_map(spc_current());
+    size_t heap_slot = (KHEAP_START >> 39) & 0x1ff;
+    pml4[heap_slot] = current[heap_slot];
+    vmem_mgmt_unmap(current);
+    if(!(pml4[heap_slot] & PG_PRESENT)) {
+        vmem_mgmt_unmap(pml4);
+        error("kernel heap page tables are not present\n");
+        return false;
+    }
     pml4[511] = (uintptr_t)&x86_64_pg_kernel_pdpt | ng_flags;
 
     phys_addr_t phys_pdpt_low = pmem_alloc(PAGE_SIZE_4K, PAGE_SIZE_4K);
-    pml4[0] = phys_pdpt_low | ng_flags;
-
-    uintptr_t* pdpt = (uintptr_t*)vmem_mgmt_map(phys_pdpt_low);
-    
-    if(!phys_pdpt_low || !pdpt) {
-        error("failed to map pdpt\n");
+    if(!phys_pdpt_low) {
+        vmem_mgmt_unmap(pml4);
+        error("failed to allocate pdpt\n");
         return false;
     }
+    pml4[0] = phys_pdpt_low | ng_flags;
+    uintptr_t* pdpt = (uintptr_t*)vmem_mgmt_map(phys_pdpt_low);
 
     memset(pdpt, 0, PAGE_SIZE_4K);
 
     phys_addr_t phys_pd_low = pmem_alloc(PAGE_SIZE_4K, PAGE_SIZE_4K);
-    pdpt[0] = phys_pd_low | ng_flags;
-
-    uintptr_t* pd = (uintptr_t*)vmem_mgmt_map(phys_pd_low);
-
-    if(!phys_pd_low || !pd) {
-        error("failed to map pd\n");
+    if(!phys_pd_low) {
+        vmem_mgmt_unmap(pdpt);
+        pml4[0] = 0;
+        pmem_free(phys_pdpt_low, PAGE_SIZE_4K);
+        vmem_mgmt_unmap(pml4);
+        error("failed to allocate pd\n");
         return false;
     }
+    pdpt[0] = phys_pd_low | ng_flags;
+    uintptr_t* pd = (uintptr_t*)vmem_mgmt_map(phys_pd_low);
 
     memset(pd, 0, PAGE_SIZE_4K);
     pd[0] = (phys_addr_t)&x86_64_pg_pt_low | ng_flags;
@@ -354,6 +367,10 @@ bool vmem_mgmt_make_glob_spc(spc_t space) {
 
 static void vmem_mgmt_clobber_pt(uintptr_t* pt) {
     vmem_mgmt_clobber_helper(pt);
+    if(pt[i] & PG_GLOBAL) {
+        pt[i] = 0;
+        continue;
+    }
     vmem_mgmt_clobber_helper_end(pt);
 }
 
@@ -385,7 +402,8 @@ void vmem_mgmt_clobber_spc(spc_t space) {
     uintptr_t* pml4 = (uintptr_t*)vmem_mgmt_map(space);
     vmem_mgmt_clobber_helper(pml4);
 
-    if(addr == (phys_addr_t)&x86_64_pg_kernel_pdpt)
+    if(addr == (phys_addr_t)&x86_64_pg_kernel_pdpt ||
+       i == ((KHEAP_START >> 39) & 0x1ff))
         continue;
 
     vmem_mgmt_clobber_helper_chain(pdpt);
@@ -405,6 +423,19 @@ void vmem_mgmt_add_global_mapping(phys_addr_t phys, void* virt, uint32_t flags) 
     map->flags = flags;
 
     list_add(vmem_glob_map, map);
+}
+
+bool vmem_mgmt_remove_global_mapping(void* virt) {
+    for(list_node_t* node = list_begin(vmem_glob_map); node; node = node->next) {
+        vmem_glob_mapping_t* map = (vmem_glob_mapping_t*)node->data;
+        if(map->to == virt) {
+            list_remove(vmem_glob_map, map);
+            kheap_free(map);
+            return true;
+        }
+    }
+    error("global mapping not registered for %p\n", virt);
+    return false;
 }
 
 // TODO: refactor walking of the address space, so that dumping is just one of the possible use cases.
