@@ -31,6 +31,8 @@ typedef struct __tag_pmem_region {
     struct __tag_pmem_region* next; /**< the next region in the list */
 } pmem_region_t;
 
+static bool pmem_reserve_impl(phys_addr_t addr, size_t length, bool strict);
+
 /** This defines the struct to hold the initial memory region */
 static pmem_region_t first_region;
 
@@ -126,9 +128,10 @@ void pmem_init() {
 
     /* reserve the kernel's physical memory, so nobody
      * else tries to use it */
-    if(!pmem_reserve(0xA0000, (((size_t)&_core_lma_ebss) - 0xA0000))) {
-        error("failed to protect physical lower and kernel memory\n");
-    }
+    /* non-strict: the bootstrap pool lives inside the kernel image but
+     * has to stay allocatable, so it is skipped; it must not keep the
+     * rest of the kernel's memory from being reserved either. */
+    pmem_reserve_impl(0xA0000, (((size_t)&_core_lma_ebss) - 0xA0000), false);
 
     /* generic reservation of pmem regions /before/ kheap tampers
      * all of them (potentially) */
@@ -258,9 +261,9 @@ phys_addr_t pmem_alloc(size_t length, off_t align) {
     return addr;
 }
 
-bool pmem_reserve(phys_addr_t addr, size_t length) {
+static bool pmem_reserve_impl(phys_addr_t addr, size_t length, bool strict) {
     register phys_addr_t top, cur;
-    register bool checkPass = true;
+    register bool checkPass = strict;
 
     if(ALIGN_RST(addr, PMEM_PAGESIZE) != 0) {
         fatal("misaligned physical address!\n");
@@ -287,7 +290,7 @@ next_pass:
                         trace("region at %p already reserved\n", cur);
                         return false;
                     }
-                } else {
+                } else if(strict || reg != &first_region) {
                     bmap_set(reg->bmap, idx, 1);
                 }
                 
@@ -312,6 +315,10 @@ pass_ok:
     spl_unlock(&pmem_lock);
 
     return true;
+}
+
+bool pmem_reserve(phys_addr_t addr, size_t length) {
+    return pmem_reserve_impl(addr, length, true);
 }
 
 void pmem_free(phys_addr_t addr, size_t length) {

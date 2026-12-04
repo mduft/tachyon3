@@ -9,8 +9,23 @@ Rules that protect the kernel from silent breakage. Details live in the code.
   data in `.lbss`, which the BSS output section did not cover).
 - Boot tests are headless and bounded. Never run interactive QEMU/GDB targets
   from automation; use `make test-boot`, `make test-iso`, `make debug-headless`.
-- Any new bug fix should come with a host test (`tests/host.c`) when the code is
-  hardware independent, or a boot/layout test otherwise.
+- Any new bug fix should come with a host test (`tests/host*.c`) when the code is
+  hardware independent, or a boot/layout/fault test otherwise.
+- Host tests run with UBSan when available; findings are bugs, not noise.
+- Changes to early boot, memory or SMP code must also pass `make test-matrix`
+  and `make test-boot-o2`; optimization and RAM/CPU shape expose latent bugs.
+- Fault behavior is part of the contract: user-mode faults abort only the
+  offending thread, never the kernel (`make test-fault`).
+
+## Hardware and optimization
+- Memory-mapped registers must be accessed through `volatile` types.
+- Objects that are only referenced through linker sections must be `used`.
+- Every allocation size must be derived from a count that is valid for the
+  largest index used (indices are not counts).
+
+## Cleanup rules
+- Unused kernel code marks unfinished features: keep it. Makefiles, scripts and
+  tests are infrastructure and should be cleaned up aggressively.
 
 ## Linker layout
 - Every zero-initialized section the toolchain may emit (`.bss*`, `.lbss*`,

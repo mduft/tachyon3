@@ -21,6 +21,7 @@
 
 #ifdef TACHYON_TEST_BOOT
 #include "io.h"
+#include "boottest.h"
 #endif
 
 static bool thr_syscall_handler(interrupt_t* state) {
@@ -123,7 +124,9 @@ void thr_abort(thread_t* target) {
     error("thread %d in process %d aborted!\n", target->id, target->parent->id);
 
 #ifdef TACHYON_TEST_BOOT
-    outl(0x11, 0xf4);
+    if(target->parent->id == 0 || !boottest_user_abort_expected) {
+        outl(0x11, 0xf4);
+    }
 #endif
 
     list_t* trace = ksym_trace();

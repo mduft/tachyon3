@@ -2,17 +2,28 @@
 set -u
 
 # usage: boot.sh <qemu> <kernel|iso> <image> <ramdisk|-> <timeout> [extra-marker...]
-# the guest must log TACHYON_TEST_PASS (last, by convention) and every extra marker.
+# the guest must log TACHYON_TEST_PASS (last, by convention) and every extra marker (extended regexps
+# matching a whole log line suffix).
+#
+# environment:
+#   BOOT_EXPECT_STATUS  expected QEMU exit status. default 33 (pass); use 35 for scenarios that
+#                       must abort the guest (TACHYON_TEST_PASS is then not required).
+#   BOOT_ALLOW_ERRORS   1 to accept 'error:' log lines (deliberate fault scenarios).
+#   BOOT_MEM / BOOT_SMP guest RAM (default 128M) and CPU count (default 2).
+#   BOOT_APPEND         kernel command line (kernel mode only).
 qemu=$1
 mode=$2
 image=$3
 ramdisk=$4
 duration=$5
 shift 5
-markers=(TACHYON_TEST_PASS "$@")
+expect=${BOOT_EXPECT_STATUS:-33}
+allow_errors=${BOOT_ALLOW_ERRORS:-0}
+markers=("$@")
+[[ $expect -eq 33 ]] && markers=(TACHYON_TEST_PASS "$@")
 
 case $mode in
-    kernel) boot_args=(-kernel "$image" -initrd "$ramdisk") ;;
+    kernel) boot_args=(-kernel "$image" -initrd "$ramdisk" -append "${BOOT_APPEND:-}") ;;
     iso)    boot_args=(-cdrom "$image" -boot d) ;;
     *) echo "unknown boot mode: $mode" >&2; exit 1 ;;
 esac
@@ -27,7 +38,7 @@ serial="$logs/serial.log"
 output="$logs/qemu.log"
 
 timeout --kill-after=5s "${duration}s" "$qemu" \
-    -machine pc,accel=tcg -m 128M -smp 2 \
+    -machine pc,accel=tcg -m "${BOOT_MEM:-128M}" -smp "${BOOT_SMP:-2}" \
     -display none -monitor none -serial "file:$serial" -serial null \
     -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     "${boot_args[@]}" >"$output" 2>&1
@@ -46,9 +57,14 @@ timestamps_sane() {
     awk -F'[][]' '/^\[[0-9]+\]/ { t = $2 + 0; if (t < prev - 1000000) bad = 1; prev = t } END { exit bad }' "$serial"
 }
 
-if [[ $status -eq 33 ]] && [[ -f $serial ]] &&
-   has_markers && timestamps_sane &&
-   ! grep -Eq 'fatal:|error:|tachyon aborted\.' "$serial"; then
+# lines that mark a failed run. fault scenarios expect them, then the markers decide.
+problems() {
+    if [[ $allow_errors -eq 1 ]]; then return 1; fi
+    grep -Eq 'fatal:|error:|tachyon aborted\.' "$serial"
+}
+
+if [[ $status -eq $expect ]] && [[ -f $serial ]] &&
+   has_markers && timestamps_sane && ! problems; then
     echo "Headless kernel boot test passed"
     rm -f "$serial" "$output"
     rmdir "$logs"

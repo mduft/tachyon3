@@ -228,11 +228,16 @@ void* heap_alloc(heap_t* heap, size_t bytes) {
         if(!HEAP_BL_HAS_NEXT(heap, block)) {
             /* no more room, allocate another page, and try again */
             register size_t sz = HEAP_BL_B2DATASZ(*block);
-            register size_t pcnt = ALIGN_UP(bytes, PAGE_SIZE_4K) / PAGE_SIZE_4K;
+            register size_t pcnt = ALIGN_UP(HEAP_BL_DATASZ2SZ(bytes), PAGE_SIZE_4K) / PAGE_SIZE_4K;
 
             for(register size_t i = 0; i < pcnt; ++i) {
                 register phys_addr_t phys = pmem_alloc(PAGE_SIZE_4K, PAGE_SIZE_4K);
                 register void* target = (void*)heap->state.vmem_mark;
+
+                if(!phys) {
+                    error("failed to allocate physical memory to grow the heap!\n");
+                    return NULL;
+                }
 
                 if(!vmem_map(heap->space, phys, target, heap->pg_fl)) {
                     error("failed to allocate more room for the kernel heap!\n");
@@ -299,6 +304,8 @@ void* heap_realloc(heap_t* heap, void* mem, size_t bytes) {
 
     HEAP_CHECK(heap);
 
+    bytes = ALIGN_UP(bytes, sizeof(heap_block_t));
+
     if(!heap_validate(heap, mem)) {
         error("kernel heap block validation failed for %p!\n", mem);
         return NULL;
@@ -340,6 +347,9 @@ void* heap_realloc(heap_t* heap, void* mem, size_t bytes) {
     }
 
     void* new = heap_alloc(heap, bytes);
+    if(!new)
+        return NULL;
+
     memmove(new, mem, HEAP_BL_B2DATASZ(*block));
     heap_free(heap, mem);
     return new;

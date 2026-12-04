@@ -91,7 +91,7 @@
 #define APIC_LVT_IN_PIN_POL     (1 << 13)
 #define APIC_LVT_MASKED         (1 << 17)
 
-#define APIC_REG(x) *((uint32_t*)(APIC_VIRTUAL + x))
+#define APIC_REG(x) *((volatile uint32_t*)(APIC_VIRTUAL + x))
 
 /**
  * Initializes the CPUs local APIC. Also initializes the TSC

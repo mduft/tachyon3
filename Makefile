@@ -7,7 +7,7 @@
 
 all: all-kernel all-tools all-libs all-apps
 
-.PHONY: all test check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
+.PHONY: all test test-fault test-boot-o2 test-matrix check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
 
 all-tools:
 	@for mf in $$(find $(SOURCEDIR)/tools/apps -name Makefile); do $(MAKE) -f $${mf}; done
@@ -34,7 +34,7 @@ BOOT_TEST_TIMEOUT ?= 30
 BOOT_TEST_ISO_TIMEOUT ?= 90
 QEMU ?= qemu-system-x86_64
 
-test: test-host test-layout test-runner test-boot test-iso
+test: test-host test-layout test-runner test-boot test-iso test-fault test-boot-o2
 
 # full local gate: tests, a normal (non-test) kernel build, lint, and the boot tests again under the
 # system QEMU when it differs from the toolchain one (catches QEMU version dependent behavior).
@@ -71,8 +71,23 @@ $(HOST_TEST): tests/host.c src/list.c src/bmap.c src/mem.c src/string.c src/char
 	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
 		$(HOST_SANITIZE) tests/host.c src/list.c src/bmap.c src/mem.c src/string.c src/char.c src/trim.c src/path.c -o "$@"
 
-test-host: $(HOST_TEST)
+HOST_HEAP_TEST := $(SOURCEDIR)/.build/tests/host-heap-tests
+$(HOST_HEAP_TEST): tests/host-heap.c src/heap.c src/mem.c $(wildcard src/*.h)
+	@mkdir -p "$(dir $@)"
+	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
+		$(HOST_SANITIZE) tests/host-heap.c src/heap.c src/mem.c -o "$@"
+
+HOST_PMEM_TEST := $(SOURCEDIR)/.build/tests/host-pmem-tests
+$(HOST_PMEM_TEST): tests/host-pmem.c src/pmem.c src/bmap.c src/mem.c $(wildcard src/*.h)
+	@mkdir -p "$(dir $@)"
+	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
+		$(HOST_SANITIZE) -Wl,--defsym=_core_lma_ebss=0x200000 \
+		tests/host-pmem.c src/pmem.c src/bmap.c src/mem.c -o "$@"
+
+test-host: $(HOST_TEST) $(HOST_HEAP_TEST) $(HOST_PMEM_TEST)
 	@"$(HOST_TEST)"
+	@"$(HOST_HEAP_TEST)"
+	@"$(HOST_PMEM_TEST)"
 
 test-layout:
 	@mkdir -p "$(SOURCEDIR)/.build/tests"
@@ -96,6 +111,49 @@ test-iso: all-kernel
 		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg" "$(BOOT_TEST_ISO)"
 	@bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" iso "$(BOOT_TEST_ISO)" - \
 		"$(BOOT_TEST_ISO_TIMEOUT)" $(BOOT_TEST_MARKERS)
+
+# optimization is where toolchain upgrades tend to bite (section placement, inline asm constraints, UB).
+BOOT_TEST_O2_DIR := $(SOURCEDIR)/.build/test-boot-o2/$(ARCH)
+test-boot-o2: all-kernel
+	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_O2_DIR)" \
+		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" \
+		KERNEL_CFLAGS="-O2 -g -mcmodel=large -mno-red-zone -mno-sse $(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" \
+		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL)).dbg"
+	@bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" kernel "$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" \
+		"$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" $(BOOT_TEST_MARKERS)
+
+# deliberate faults (see src/boottest.c): user mode misbehavior must only kill the offending thread,
+# kernel mode faults must abort the guest with a backtrace. one kernel, scenario selected via cmdline.
+FAULT_ABORT := thread [0-9]+ in process [0-9]+ aborted!
+FAULT_PGFLT := page-fault @ 0x[0-9a-f]+ \(code 0x[0-9a-f]+\) without resolution!
+test-fault: all-kernel
+	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \
+		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg"
+	@set -e; run() { name=$$1; status=$$2; shift 2; echo "fault scenario: $$name"; \
+		BOOT_APPEND="-boottest=$$name" BOOT_EXPECT_STATUS=$$status BOOT_ALLOW_ERRORS=1 \
+		bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" \
+		"$(BOOT_TEST_TIMEOUT)" "$$@"; }; \
+	run user-null 33 '$(FAULT_PGFLT)' '$(FAULT_ABORT)'; \
+	run user-kernel-read 33 'present page \(0x[0-9a-f]+\) not accessible in user mode' '$(FAULT_ABORT)'; \
+	run user-bad-syscall 33 'unhandled system call 99' TACHYON_TEST_USER_SYSCALL; \
+	run user-bad-pointer 33 '$(FAULT_ABORT)'; \
+	run kernel-null 35 TACHYON_TEST_FAULT_BEGIN '$(FAULT_PGFLT)' 'thread [0-9]+ in process 0 aborted!'; \
+	run kernel-stack 35 TACHYON_TEST_FAULT_BEGIN 'thread [0-9]+ in process 0 aborted!'; \
+	run kernel-fatal 35 TACHYON_TEST_FAULT_BEGIN 'fatal: deliberate fatal error' 'tachyon aborted\.'
+
+# boots the isolated test kernel over varying RAM sizes and CPU counts, and repeats each
+# configuration to catch timing dependent flakiness (not part of make check).
+MATRIX_MEM  ?= 64M 128M 512M
+MATRIX_SMP  ?= 1 2 4
+MATRIX_REPS ?= 2
+test-matrix: all-kernel
+	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \
+		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg"
+	@set -e; for mem in $(MATRIX_MEM); do for smp in $(MATRIX_SMP); do \
+		for rep in $$(seq 1 $(MATRIX_REPS)); do echo "matrix: mem=$$mem smp=$$smp run=$$rep"; \
+		BOOT_MEM=$$mem BOOT_SMP=$$smp bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" kernel \
+			"$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" $(BOOT_TEST_MARKERS) >/dev/null; \
+	done; done; done; echo "Boot test matrix passed"
 
 #.----------------------------------.
 #| Set kernel specific variables    |

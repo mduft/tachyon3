@@ -52,7 +52,10 @@ bool pgflt_handler(interrupt_t* state) {
                   "bit was set in one of the paging structures!\n");
         }
         if(state->code & ERRC_ACC_USER) {
+            // a protection violation by user code only takes down the offending thread.
             error("present page (0x%lx) not accessible in user mode\n", state->ctx->state.cr2);
+            thr_abort(context->thread);
+            return true;
         }
         fatal("unknwon error when accessing present page\n");
     } else {

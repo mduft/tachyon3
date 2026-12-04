@@ -75,7 +75,15 @@ Do not run it automatically just to execute the checks.
     make test-layout    # verify kernel BSS linker and Multiboot boundaries
     make test-runner    # exercise the boot runner's pass/failure handling
     make test-boot      # build and run a separate test kernel in headless QEMU
+    make test-iso       # same boot test through a GRUB ISO
+    make test-fault     # deliberate user/kernel faults (-boottest=<scenario>)
     make test           # run all of the above
+    make test-boot-o2   # boot test with an optimized (-O2) kernel
+    make test-matrix    # boot over RAM/CPU combinations, repeated (not in check)
+    make lint           # extra warnings; make doctor compares .package to pins
+    make check          # the local gate (no CI exists); make hooks installs
+                          a pre-push hook running it
+    make debug-headless # non-interactive gdb session, see GDB_ARGS in Makefile
 
 The host checks use gcc by default; override it with HOST_CC if needed.
 They still require .package/env.mk because it is included by the Makefiles.

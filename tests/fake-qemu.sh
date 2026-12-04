@@ -44,6 +44,10 @@ case ${FAKE_QEMU_CASE:-} in
         echo 'info: TACHYON_TEST_PASS' > "$serial"
         exit 0
         ;;
+    abort)
+        printf 'error: thread 1 in process 0 aborted!\n' > "$serial"
+        exit 35
+        ;;
     timeout)
         sleep 3
         ;;

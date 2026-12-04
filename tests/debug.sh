@@ -21,7 +21,7 @@ command -v "$gdb" >/dev/null || gdb=gdb
 port=${DEBUG_PORT:-$((20000 + RANDOM % 20000))}
 work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-debug.XXXXXXXX") || exit 1
 
-"$qemu" -machine pc,accel=tcg -m 128M -smp 2 -display none -monitor none \
+"$qemu" -machine pc,accel=tcg -m "${BOOT_MEM:-128M}" -smp "${BOOT_SMP:-2}" -display none -monitor none \
     -serial "file:$work/serial.log" -serial null -no-reboot -S -gdb "tcp:127.0.0.1:$port" \
     -kernel "$kernel" -initrd "$ramdisk" >"$work/qemu.log" 2>&1 &
 qpid=$!

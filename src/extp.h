@@ -51,8 +51,8 @@ typedef struct {
  * in the kernel.
  */
 #define INSTALL_EXTENSION(t, e, d) \
-    static extension_point_t __extp_##e = { t, (extp_func_t)e, d } ; \
-    static extension_point_t* __extpp_##e UNUSED SECTION(".extp") = &__extp_##e;
+    static extension_point_t __extp_##e USED = { t, (extp_func_t)e, d } ; \
+    static extension_point_t* __extpp_##e USED SECTION(".extp") = &__extp_##e;
 
 /**
  * Iterate over all extension points. The callback is called

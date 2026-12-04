@@ -34,6 +34,7 @@ typedef __builtin_va_list va_list;
 #define PACKED              __attribute__((__packed__))
 #define SECTION(x)          __attribute__((section(x)))
 #define UNUSED              __attribute__((unused))
+#define USED                __attribute__((used))
 #define NORETURN            __attribute__((noreturn))
 #define ALIGNED(x)          __attribute__((aligned(x)))
 

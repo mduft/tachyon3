@@ -16,14 +16,14 @@ typedef struct {
     uint32_t iowin;
 } PACKED ioapic_t;
 
-static ioapic_t* _the_ioapic;
+static volatile ioapic_t* _the_ioapic;
 
-static void ioapic_write(ioapic_t* ioapic, uint32_t reg, uint32_t data) {
+static void ioapic_write(volatile ioapic_t* ioapic, uint32_t reg, uint32_t data) {
     ioapic->regsel = reg;
     ioapic->iowin = data;
 }
 
-static uint32_t ioapic_read(ioapic_t* ioapic, uint32_t reg) {
+static uint32_t ioapic_read(volatile ioapic_t* ioapic, uint32_t reg) {
     ioapic->regsel = reg;
     return ioapic->iowin;
 }
@@ -37,7 +37,7 @@ void ioapic_init() {
             PG_WRITABLE | PG_NONCACHABLE | PG_WRITETHROUGH | PG_GLOBAL))
         fatal("failed to map I/O APIC memory!\n");
 
-    _the_ioapic = (ioapic_t*)IOAPIC_VIRTUAL;
+    _the_ioapic = (volatile ioapic_t*)IOAPIC_VIRTUAL;
 
     uint32_t idreg = ioapic_read(_the_ioapic, IOAPIC_REG_ID);
     uint32_t vreg = ioapic_read(_the_ioapic, IOAPIC_REG_VER);

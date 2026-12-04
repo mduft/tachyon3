@@ -59,7 +59,14 @@ Useful commands from the repository root:
 - `make test` runs `test-host` (host logic tests), `test-layout` (BSS and
   bootloader boundaries), `test-runner` (boot runner result handling),
   `test-boot` (headless QEMU, kernel + user-mode syscall markers) and
-  `test-iso` (same via a GRUB ISO).
+  `test-iso` (same via a GRUB ISO) and `test-fault` (deliberate user/kernel
+  faults, selected at runtime with the `-boottest=<scenario>` kernel argument;
+  scenarios live in `src/boottest.c`).
+- `make test-boot-o2` boots an `-O2` kernel and `make test-matrix` boots over
+  RAM/CPU combinations with repeats; both are slower and kept out of `make
+  check` (`test-boot-o2` is part of `make test`; run the matrix before larger
+  changes to early boot, memory or SMP code). `BOOT_MEM`/`BOOT_SMP` override
+  the guest RAM/CPU count of `tests/boot.sh`.
 - `make doctor` compares `.package` tools to the pins in `tools/toolchain.sh`;
   after bumping a pin, run `make doctor && make check`.
 - `make lint` compiles with extra warnings. `make debug-headless GDB_ARGS="-ex
@@ -95,3 +102,16 @@ validation if the kernel was only compiled.
   existing build permits them.
 - Before editing or cleaning, inspect `git status` and preserve unrelated
   local modifications and generated files.
+
+## Conventions
+- Unused kernel code usually marks a not-yet-finished feature: keep it, do not
+  remove it as dead code. Infrastructure (makefiles, scripts, tests) should be
+  kept lean and cleaned up aggressively.
+- Known, accepted oddities: the `ld` "LOAD segment with RWX permissions"
+  warning, `-deflog=trace` having no consumer yet, and `cmd_get()` being used
+  only by the boot test hooks.
+- Everything currently lives on `master`; work in a feature branch when the
+  user asks for one, and never push unless asked.
+- Commit messages: short imperative subject, an explanatory body for non-trivial
+  changes, and the `Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>`
+  trailer when committing on the user's behalf. Only commit when asked.

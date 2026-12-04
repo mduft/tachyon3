@@ -45,4 +45,24 @@ for scenario in pass pass-extra logged-error missing-marker marker-substring wro
         fi
     fi
 done
+# scenarios that must abort the guest: expected status and errors are accepted, anything else is not.
+abort_run() {
+    TMPDIR="$work" FAKE_QEMU_CASE="$1" BOOT_EXPECT_STATUS=35 BOOT_ALLOW_ERRORS="$2" \
+        bash "$root/tests/boot.sh" "$root/tests/fake-qemu.sh" kernel image ramdisk 1 \
+        'thread [0-9]+ in process 0 aborted!' >"$work/output" 2>&1
+}
+if ! abort_run abort 1; then
+    echo "Boot runner rejected an expected abort" >&2
+    cat "$work/output" >&2
+    exit 1
+fi
+if abort_run abort 0; then
+    echo "Boot runner accepted error lines without BOOT_ALLOW_ERRORS" >&2
+    exit 1
+fi
+if abort_run pass 1; then
+    echo "Boot runner accepted a pass where an abort was expected" >&2
+    exit 1
+fi
+
 echo "Boot runner tests passed"

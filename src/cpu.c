@@ -48,7 +48,7 @@ void cpu_init() {
 
     /* allocate room for the CPUs locals. */
     _cpumaxid = max(_cpumaxid, id);
-    _cpulcl = kheap_realloc(_cpulcl, sizeof(cpu_locals_t) * _cpumaxid); // TODO: naive; could be better
+    _cpulcl = kheap_realloc(_cpulcl, sizeof(cpu_locals_t) * (_cpumaxid + 1)); // TODO: naive; could be better
     memset(&_cpulcl[id], 0, sizeof(cpu_locals_t));
 
     _cpulcl[id].context = &_dummy_context;
