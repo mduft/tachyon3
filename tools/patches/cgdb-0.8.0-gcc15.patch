@@ -1,0 +1,12 @@
+diff -ru cgdb/cgdb-0.8.0/configure cgdb.orig/cgdb-0.8.0/configure
+--- cgdb/cgdb-0.8.0/configure	2025-06-04 13:21:55.121469323 +0200
++++ cgdb.orig/cgdb-0.8.0/configure	2025-06-04 13:19:54.415347324 +0200
+@@ -6512,7 +6512,7 @@
+ #include <stdlib.h>
+ #include <readline/readline.h>
+ 
+-main()
++void main()
+ {
+ 	FILE *fp;
+ 	fp = fopen("conftest.rlv", "w");

@@ -8,17 +8,17 @@
 # each entry has this format: <name>:<version>:<configure flags>:<all target>:<install target>
 
 tools=(
-    "binutils:2.40:--build=\${_tt_host} --target=x86_64-pc-elf"
-    "gmp:6.2.1:--build=\${_tt_host}"
-    "mpfr:4.2.0:--build=\${_tt_host}"
+    "binutils:2.44:--build=\${_tt_host} --target=x86_64-pc-elf"
+    "gmp:6.3.0:--build=\${_tt_host}"
+    "mpfr:4.2.2:--build=\${_tt_host}"
     "mpc:1.3.1:--build=\${_tt_host} --with-gmp=\${_tt_prefix} --with-mpfr=\${_tt_prefix}"
-    "gcc:12.2.0:--build=\${_tt_host} --with-gnu-ld --with-gnu-as --with-mpfr=\${_tt_prefix} --with-gmp=\${_tt_prefix} --with-mpc=\${_tt_prefix} --target=x86_64-pc-elf --enable-languages=c,c++:all-gcc:install-gcc"
-    "gdb:12.1:--build=\${_tt_host} --target=x86_64-pc-linux-gnu --disable-werror"
+    "gcc:15.1.0:--build=\${_tt_host} --with-gnu-ld --with-gnu-as --with-mpfr=\${_tt_prefix} --with-gmp=\${_tt_prefix} --with-mpc=\${_tt_prefix} --target=x86_64-pc-elf --enable-languages=c,c++:all-gcc:install-gcc"
+    "gdb:16.3:--build=\${_tt_host} --target=x86_64-pc-linux-gnu --disable-werror"
     "cgdb:0.8.0:--build=\${_tt_host}"
-    "grub:2.06:--build=\${_tt_host} --disable-werror"
-    "xorriso:1.5.4:--build=\${_tt_host}"
-    "qemu:7.2.0:--disable-docs --disable-user --enable-system --enable-curses --enable-gtk --target-list=i386-softmmu,x86_64-softmmu --enable-debug"
-    "bochs:2.6.10:--with-x11 --with-x --with-term --disable-docbook --enable-cdrom --enable-pci --enable-usb --enable-usb-ohci --enable-a20-pin --enable-cpu-level=6 --enable-x86-64 --enable-fpu --enable-disasm --enable-idle-hack --enable-all-optimizations --enable-repeat-speedups --enable-plugins --enable-sb16=linux --enable-ne2000 --enable-pnic --enable-smp --enable-logging"
+    "grub:2.12:--build=\${_tt_host} --disable-werror"
+    "xorriso:1.5.6:--build=\${_tt_host}"
+    "qemu:10.0.2:--disable-docs --disable-user --enable-system --enable-curses --enable-gtk --target-list=i386-softmmu,x86_64-softmmu --enable-debug"
+    "bochs:3.0:--with-x11 --with-x --with-term --disable-docbook --enable-cdrom --enable-pci --enable-usb --enable-usb-ohci --enable-a20-pin --enable-cpu-level=6 --enable-x86-64 --enable-fpu --enable-disasm --enable-idle-hack --enable-all-optimizations --enable-repeat-speedups --enable-plugins --enable-sb16=linux --enable-ne2000 --enable-pnic --enable-smp --enable-logging"
 )
 
 sites=(

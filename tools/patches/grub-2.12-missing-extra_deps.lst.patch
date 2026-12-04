@@ -1,0 +1,13 @@
+diff -ru grub-2.12.orig/grub-core/Makefile.in grub-2.12/grub-core/Makefile.in
+--- grub-2.12.orig/grub-core/Makefile.in	2025-06-04 14:17:55.560327016 +0200
++++ grub-2.12/grub-core/Makefile.in	2025-06-04 14:18:17.672358818 +0200
+@@ -49018,6 +49018,9 @@
+ crypto.lst: $(srcdir)/lib/libgcrypt-grub/cipher/crypto.lst
+ 	cp $^ $@
+ 
++$(top_srcdir)/grub-core/extra_deps.lst:
++	touch $@
++
+ syminfo.lst: gensyminfo.sh kernel_syms.lst $(top_srcdir)/grub-core/extra_deps.lst $(MODULE_FILES)
+ 	cat kernel_syms.lst $(top_srcdir)/grub-core/extra_deps.lst > $@.new
+ 	for m in $(MODULE_FILES); do \
