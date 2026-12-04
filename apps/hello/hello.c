@@ -6,11 +6,47 @@
 static int zero_initialized;
 static int initialized = 123;
 
+static char* append(char* dst, char const* text) {
+    while(*text)
+        *dst++ = *text++;
+    return dst;
+}
+
+static char* append_number(char* dst, uapi_word_t value) {
+    char digits[20];
+    unsigned int count = 0;
+    do {
+        digits[count++] = '0' + value % 10;
+        value /= 10;
+    } while(value);
+    while(count)
+        *dst++ = digits[--count];
+    return dst;
+}
+
 int main(void) {
-    if(zero_initialized == 0 && initialized == 123) {
-        ulog("TACHYON_TEST_BUNDLE_APP\n");
-        ulog("TACHYON_TEST_FORMAT_%s\n");
-    } else
+    if(zero_initialized != 0 || initialized != 123) {
         ulog("error: application data initialization failed\n");
+        return 1;
+    }
+
+    uapi_word_t pid = uprocess_id();
+    uapi_word_t next = uuptime();
+    for(unsigned int i = 0; i < 4; ++i) {
+        uapi_word_t now;
+        while((now = uuptime()) < next) {
+            for(unsigned int j = 0; j < 1000; ++j)
+                asm volatile("pause");
+        }
+        char message[80];
+        char* p = append(message, "hello pid=");
+        p = append_number(p, pid);
+        p = append(p, " uptime=");
+        p = append_number(p, now);
+        p = append(p, "us\n");
+        *p = 0;
+        ulog(message);
+        next = now + 1000000;
+    }
     return 0;
 }

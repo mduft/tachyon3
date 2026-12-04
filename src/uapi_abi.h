@@ -11,6 +11,8 @@ typedef enum {
     SysYield,
     SysThrExit,
     SysLog,
+    SysProcessId,
+    SysUptime,
 } syscall_t;
 
 typedef enum {

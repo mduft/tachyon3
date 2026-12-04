@@ -19,3 +19,11 @@ uapi_desc_t const* udesc_get(void) {
 void ulog(char const* message) {
     udesc->syscall(SysLog, Info, (uapi_word_t)message);
 }
+
+uapi_word_t uprocess_id(void) {
+    return udesc->syscall(SysProcessId, 0, 0);
+}
+
+uapi_word_t uuptime(void) {
+    return udesc->syscall(SysUptime, 0, 0);
+}

@@ -133,6 +133,7 @@ void boot() {
     log_init();
     thr_init();
     sched_init();
+    sysc_register_info();
 
     /* initialize the core process with the current address
      * space, and other relevant data. */
@@ -184,7 +185,7 @@ static void boot_next() {
 #ifdef TACHYON_TEST_BOOT
     boottest_start();
 #else
-    if(!app_start("hello.tapp"))
+    if(!app_start("hello.tapp") || !app_start("hello.tapp"))
         fatal("cannot launch initial application\n");
 #endif
     prc_enable_shutdown();

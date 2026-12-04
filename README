@@ -65,8 +65,13 @@ Applications:
 
 The initial application is built as `.build/user/x86_64/hello.elf`, wrapped
 in `hello.tapp`, and included in the Multiboot ramdisk. Both direct QEMU and
-GRUB ISO boots load and start it in a separate user address space. The
-freestanding `libu.a` is linked into the executable; no Linux ABI, dynamic
+GRUB ISO boots load and start two independent instances in separate user
+address spaces. Each prints its process ID and uptime in microseconds once
+per second for four lines, then exits. The instances busy-wait between
+messages so their interleaved output demonstrates preemptive scheduling; this
+is not a sleep API. Run `make qemu` to watch the screen, or inspect
+`.build/x86_64/serial-qemu.log` for the serial output. The freestanding
+`libu.a` is linked into the executable; no Linux ABI, dynamic
 linker, host libc, or shared application library is required.
 
 Bundle version 1 is a little-endian 52-byte header followed by one static
@@ -80,9 +85,10 @@ ABI version 1 uses `src/uapi_abi.h` and an x86-64 System V function-call
 convention. The ELF entry is a function taking a pointer to a read-only UAPI
 descriptor; the kernel trampoline calls it and exits the thread when it
 returns. `libu` supplies `umain`, calls `main(void)`, and provides `ulog`.
-There are no arguments, environment, or exit status yet. `SysLog` accepts a
-NUL-terminated user string of at most 511 bytes and treats it as data, not a
-format string.
+`uprocess_id` returns the process ID and `uuptime` returns uptime in
+microseconds. There are no arguments, environment, or exit status yet.
+`SysLog` accepts a NUL-terminated user string of at most 511 bytes and treats
+it as data, not a format string.
 
 `config/user-x86_64.ld` places static ET_EXEC load segments in the reserved
 range `[0x400000, 0x4000000)`; heap, stack and UAPI have separate ranges.
@@ -113,6 +119,7 @@ Do not run it automatically just to execute the checks.
     make test-runner    # exercise the boot runner's pass/failure handling
     make test-boot      # build and run a separate test kernel in headless QEMU
     make test-iso       # same boot test through a GRUB ISO
+    make test-hello     # normal boot: two app instances, timing and interleaving
     make test-fault     # deliberate user/kernel faults (-boottest=<scenario>)
     make test-reap      # reaping, waiting/busy threads and repeated process cleanup
     make test-bundle-fail # missing and malformed bundle boot paths

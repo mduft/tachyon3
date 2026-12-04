@@ -60,6 +60,7 @@ static size_t repeat_pages;
 static void boottest_start_marker(void);
 
 static char const SECTION(SECT_USER_DATA) msg_syscall[] = "TACHYON_TEST_USER_SYSCALL\n";
+static char const SECTION(SECT_USER_DATA) msg_format[] = "TACHYON_TEST_FORMAT_%s\n";
 static char const SECTION(SECT_USER_DATA) msg_exit[] = "error: user thread survived SysThrExit\n";
 static char const SECTION(SECT_USER_DATA) msg_null[] = "error: user thread survived a NULL access\n";
 static char const SECTION(SECT_USER_DATA) msg_kernel[] = "error: user thread survived reading kernel memory\n";
@@ -68,6 +69,7 @@ static char const SECTION(SECT_USER_DATA) msg_busy[] = "TACHYON_TEST_BUSY_DONE\n
 
 static void SECTION(SECT_USER_CODE) user_basic(uapi_desc_t const* uapi) {
     uapi->syscall(SysLog, Info, (uintptr_t)msg_syscall);
+    uapi->syscall(SysLog, Info, (uintptr_t)msg_format);
     uapi->syscall(SysThrExit, 0, 0);
     uapi->syscall(SysLog, Error, (uintptr_t)msg_exit);
 }

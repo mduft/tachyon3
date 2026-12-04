@@ -7,7 +7,7 @@
 
 all: all-kernel all-tools all-libs all-apps
 
-.PHONY: all test test-fault test-reap test-bundle-fail test-boot-o2 test-matrix check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
+.PHONY: all test test-hello test-fault test-reap test-bundle-fail test-boot-o2 test-matrix check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
 
 all-tools:
 	@for mf in $$(find $(SOURCEDIR)/tools/apps -name Makefile); do $(MAKE) -f $${mf}; done
@@ -60,7 +60,7 @@ BOOT_TEST_TIMEOUT ?= 30
 BOOT_TEST_ISO_TIMEOUT ?= 90
 QEMU ?= qemu-system-x86_64
 
-test: test-host test-layout test-runner test-boot test-iso test-fault test-reap test-bundle-fail test-boot-o2
+test: test-host test-layout test-runner test-boot test-iso test-hello test-fault test-reap test-bundle-fail test-boot-o2
 
 # full local gate: tests, a normal (non-test) kernel build, lint, and the boot tests again under the
 # system QEMU when it differs from the toolchain one (catches QEMU version dependent behavior).
@@ -90,7 +90,7 @@ hooks:
 	@echo "installed pre-push hook running 'make check'"
 
 BOOT_TEST_ISO := $(BOOT_TEST_DIR)/$(notdir $(KERNEL))-grub2.iso
-BOOT_TEST_MARKERS := TACHYON_TEST_USER_SYSCALL TACHYON_TEST_BUNDLE_APP TACHYON_TEST_FORMAT_%s TACHYON_TEST_REAPED
+BOOT_TEST_MARKERS := TACHYON_TEST_USER_SYSCALL 'hello pid=[0-9]+ uptime=[0-9]+us' TACHYON_TEST_FORMAT_%s TACHYON_TEST_REAPED
 
 $(HOST_TEST): tests/host.c src/list.c src/bmap.c src/mem.c src/string.c src/char.c src/trim.c src/path.c $(wildcard src/*.h)
 	@mkdir -p "$(dir $@)"
@@ -145,6 +145,9 @@ test-iso: all-kernel
 	@bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" iso "$(BOOT_TEST_ISO)" - \
 		"$(BOOT_TEST_ISO_TIMEOUT)" $(BOOT_TEST_MARKERS)
 
+test-hello: all-kernel
+	@python3 "$(SOURCEDIR)/tests/hello-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)"
+
 # optimization is where toolchain upgrades tend to bite (section placement, inline asm constraints, UB).
 BOOT_TEST_O2_DIR := $(SOURCEDIR)/.build/test-boot-o2/$(ARCH)
 test-boot-o2: all-kernel
@@ -190,7 +193,7 @@ test-reap: all-kernel
 		TACHYON_TEST_USER_SYSCALL TACHYON_TEST_BUSY_DONE TACHYON_TEST_REAPED
 	@BOOT_APPEND="-boottest=reap-repeat" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
 		"$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
-		TACHYON_TEST_USER_SYSCALL TACHYON_TEST_BUNDLE_APP TACHYON_TEST_REAPED
+		TACHYON_TEST_USER_SYSCALL 'hello pid=[0-9]+ uptime=[0-9]+us' TACHYON_TEST_REAPED
 
 test-bundle-fail: all-kernel
 	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \

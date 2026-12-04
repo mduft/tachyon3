@@ -6,3 +6,6 @@
 
 uapi_desc_t const* udesc_get(void);
 void ulog(char const* message);
+uapi_word_t uprocess_id(void);
+/** Microseconds elapsed according to the kernel's uptime clock. */
+uapi_word_t uuptime(void);
