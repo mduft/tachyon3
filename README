@@ -86,7 +86,7 @@ version, image offset, image size), then a 32-byte NUL-terminated name.
 not the bundle format. This first format has no assets, private shared
 libraries, capability declarations, signatures, or module support.
 
-ABI version 2 uses `src/uapi_abi.h` and an x86-64 System V function-call
+ABI version 3 uses `src/uapi_abi.h` and an x86-64 System V function-call
 convention. The ELF entry is a function taking a pointer to a read-only UAPI
 descriptor; the kernel trampoline calls it and exits the thread when it
 returns. `libu` supplies `umain`, calls `main(void)`, and provides `ulog`.
@@ -95,19 +95,26 @@ and returns an IPC status. `ulog` also returns an IPC status. There are no
 arguments, environment, or exit status yet.
 
 `SysIpcCall` sends a versioned, bounded message to a provisioned kernel
-endpoint and returns a status. Every process initially has log and uptime
-endpoints (`IpcEndpointLog` and `IpcEndpointTime`). The log service accepts
+endpoint and returns a status. The log service accepts
 up to 511 non-NUL bytes and treats them as data, not a format string. The
 message header must be writable and its payload readable by the calling
 process; invalid initial pointers abort only that thread.
-The bootstrap handles are currently fixed per-process grants, not a general
+Kernel service permissions are explicitly granted per process, not a general
 capability table. Kernel subsystems contribute services through the
 `EXTP_IPC_SERVICE` extension point (see `ipc_service_desc_t` in `src/ipc.h`);
-endpoint IDs are fixed ABI values and duplicates are fatal at boot.
+endpoint IDs are ABI values and duplicates are fatal at boot. The service table
+grows with registered endpoint IDs instead of having a fixed registration limit.
+Method IDs are scoped to their endpoint; see the service-specific enums in
+`src/uapi_abi.h`.
 
-The process endpoint is granted only to the initial process, not its children.
-`uprocess_start` starts a named ramdisk bundle and returns its PID; missing,
-invalid and resource-exhausted bundles return distinct IPC statuses.
+The kernel grants log, time and process services to the trusted init process.
+New processes receive no kernel service permissions by default.
+`uprocess_start` starts a named ramdisk bundle with no service grants;
+`uprocess_start_with_services` explicitly delegates selected services the caller
+already holds. Both return the child's PID; missing, invalid and
+resource-exhausted bundles return distinct IPC statuses. The number of grants
+per start request is bounded by the inline message size. The example init grants
+log and time to its applications, but not the process service.
 `uprocess_wait_others` blocks until no other user process remains; this is a
 bootstrap shutdown aid, not parent/child tracking or an exit notification.
 Init exits afterward and the kernel shuts down when no user processes remain.
@@ -117,9 +124,11 @@ security policy. No runtime application arguments or exit statuses exist yet.
 `uipc_create` publishes one end of a named bidirectional channel; `uipc_open`
 claims its other end. Names are bounded to 63 bytes. There is one peer per
 channel, not a multi-client listener. Open returns `IpcNotFound` before creation
-and `IpcBusy` once the peer end has been claimed. Each process has 16 channel
-handle slots; the system permits 32 live channels. Handles contain a generation
-and are resolved only in the calling process. Closing the creator withdraws
+and `IpcBusy` once the peer end has been claimed. Channel handles and channels
+are allocated as needed, subject to available memory and handle representation;
+resource quotas are not implemented yet. Handles contain a generation and are
+resolved only in the calling process; a slot is retired rather than reusing a
+wrapped generation. Closing the creator withdraws
 the name, allowing a new channel with that name without reconnecting old handles.
 Names currently grant access to any process that knows them; they are bootstrap
 rendezvous, not production authorization or a discovery service.

@@ -53,7 +53,6 @@ static ipc_status_t systime_ipc_service(ipc_message_t* message) {
 static ipc_service_desc_t const systime_ipc_desc = {
     .endpoint = IpcEndpointTime,
     .handler = systime_ipc_service,
-    .bootstrap = true,
 };
 
 static ipc_service_desc_t const* systime_ipc_extp(void) {

@@ -54,13 +54,29 @@ void sched_add(thread_t* thread);
  */
 void sched_remove(thread_t* thread);
 
-/** Take one terminated thread after the scheduler switched away from it. */
+/**
+ * Remove a terminated thread from the deferred cleanup queue.
+ *
+ * A thread is queued only after the scheduler has selected a successor, so
+ * the lifecycle worker can reap it after its old interrupt handler returns.
+ *
+ * @return          one queued thread, or NULL if the queue is empty.
+ */
 thread_t* sched_take_terminated(void);
 
-/** Register the waiting lifecycle thread as the deferred cleanup worker. */
+/**
+ * Register the lifecycle worker responsible for deferred cleanup.
+ *
+ * @param thread    lifecycle thread, already registered with the scheduler.
+ */
 void sched_set_lifecycle(thread_t* thread);
 
-/** Park the lifecycle thread until another terminated thread is queued. */
+/**
+ * Park the current lifecycle thread while the cleanup queue is empty.
+ *
+ * Must be called by the lifecycle worker; enters through a scheduling
+ * interrupt so the kernel C stack is not suspended across a switch.
+ */
 void sched_lifecycle_wait(void);
 
 /**
@@ -71,7 +87,7 @@ void sched_lifecycle_wait(void);
  * arbitrary C call stacks are not suspended.
  * A call to sched_wake with the same id makes all matching waiters runnable.
  *
- * @param thread    the thread to block.
+ * @param thread    runnable or already waiting thread to block.
  * @param oid       the object-id to block on.
  */
 void sched_wait(thread_t* thread, uintptr_t oid);
@@ -83,11 +99,28 @@ void sched_wait(thread_t* thread, uintptr_t oid);
  */
 void sched_wake(uintptr_t oid);
 
-/** Unlink one waiter and make it runnable; does not switch contexts. */
+/**
+ * Remove a thread's wait registration and make it runnable.
+ *
+ * Does nothing if the thread is not waiting; does not switch contexts.
+ *
+ * @param thread    thread to unblock.
+ */
 void sched_unblock(thread_t* thread);
-/** Remove a thread's wait registration before termination or deletion. */
+
+/**
+ * Remove a thread's wait registration before termination or deletion.
+ *
+ * This does not make the thread runnable or switch contexts.
+ *
+ * @param thread    thread whose wait should be removed.
+ */
 void sched_cancel_wait(thread_t* thread);
 
-/** Queue an already terminated, non-current thread for deferred cleanup. */
+/**
+ * Queue an already terminated, non-current thread for deferred cleanup.
+ *
+ * @param thread    thread in Exited or Aborting state, not the current thread.
+ */
 void sched_terminate(thread_t* thread);
 

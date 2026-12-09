@@ -28,24 +28,58 @@ ipc_status_t uuptime(uapi_word_t* result) {
     return udesc->uptime(result);
 }
 
+static ipc_status_t uipc_copy_name(char* target, char const* name, uapi_word_t* length) {
+    uapi_word_t i = 0;
+    while(i < IPC_NAME_MAX && name[i]) {
+        target[i] = name[i];
+        ++i;
+    }
+    if(name[i])
+        return IpcTooLarge;
+    *length = i;
+    return IpcOk;
+}
+
+static ipc_status_t uprocess_start_call(ipc_message_t* message, uapi_word_t* pid) {
+    message->version = IPC_MESSAGE_VERSION;
+    message->value = 0;
+    ipc_status_t status = udesc->syscall(SysIpcCall, IpcEndpointProcess, (uapi_word_t)message);
+    if(status == IpcOk)
+        *pid = message->value;
+    return status;
+}
+
 ipc_status_t uprocess_start(char const* name, uapi_word_t* pid) {
     if(!name || !pid)
         return IpcInvalidMessage;
     ipc_message_t message;
-    message.version = IPC_MESSAGE_VERSION;
     message.method = IpcProcessStart;
-    message.value = 0;
-    message.length = 0;
-    while(message.length < IPC_NAME_MAX && name[message.length]) {
-        message.data[message.length] = (unsigned char)name[message.length];
-        ++message.length;
-    }
-    if(name[message.length])
+    ipc_status_t status = uipc_copy_name((char*)message.data, name, &message.length);
+    if(status != IpcOk)
+        return status;
+    return uprocess_start_call(&message, pid);
+}
+
+ipc_status_t uprocess_start_with_services(char const* name, uapi_word_t const* services,
+                                          uapi_word_t count, uapi_word_t* pid) {
+    if(!name || !pid || (count && !services))
+        return IpcInvalidMessage;
+    if(count > (IPC_INLINE_MAX - sizeof(ipc_process_start_services_t)) / sizeof(uapi_word_t))
         return IpcTooLarge;
-    ipc_status_t status = udesc->syscall(SysIpcCall, IpcEndpointProcess, (uapi_word_t)&message);
-    if(status == IpcOk)
-        *pid = message.value;
-    return status;
+    ipc_message_t message;
+    message.method = IpcProcessStartWithServices;
+    message.length = sizeof(ipc_process_start_services_t) + count * sizeof(uapi_word_t);
+    uapi_word_t length;
+    ipc_status_t status = uipc_copy_name((char*)message.data, name, &length);
+    if(status != IpcOk)
+        return status;
+    for(uapi_word_t i = length; i <= IPC_NAME_MAX; ++i)
+        message.data[i] = 0;
+    for(uapi_word_t i = 0; i < count; ++i)
+        for(unsigned int j = 0; j < sizeof(uapi_word_t); ++j)
+            message.data[sizeof(ipc_process_start_services_t) + i * sizeof(uapi_word_t) + j] =
+                (unsigned char)(services[i] >> (j * 8));
+    return uprocess_start_call(&message, pid);
 }
 
 ipc_status_t uprocess_wait_others(void) {
@@ -61,16 +95,13 @@ static ipc_status_t uipc_open_call(syscall_t call, char const* name, uapi_word_t
     ipc_open_t request;
     request.version = IPC_MESSAGE_VERSION;
     request.handle = 0;
-    unsigned int i = 0;
-    while(i < IPC_NAME_MAX && name[i]) {
-        request.name[i] = name[i];
-        ++i;
-    }
-    if(name[i])
-        return IpcTooLarge;
-    for(; i <= IPC_NAME_MAX; ++i)
+    uapi_word_t length;
+    ipc_status_t status = uipc_copy_name(request.name, name, &length);
+    if(status != IpcOk)
+        return status;
+    for(uapi_word_t i = length; i <= IPC_NAME_MAX; ++i)
         request.name[i] = 0;
-    ipc_status_t status = udesc->syscall(call, (uapi_word_t)&request, 0);
+    status = udesc->syscall(call, (uapi_word_t)&request, 0);
     if(status == IpcOk)
         *handle = request.handle;
     return status;

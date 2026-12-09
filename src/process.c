@@ -78,8 +78,6 @@ process_t* prc_new(spc_t space, priority_t priority) {
     }
 
     memset(prc, 0, sizeof(process_t));
-    ipc_process_init(prc);
-
     prc->space = space;
 
     if(!prc->space) {

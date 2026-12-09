@@ -8,8 +8,9 @@
 
 int main(void) {
     uapi_word_t first, second;
-    if(uprocess_start(INIT_APPLICATION, &first) != IpcOk ||
-       uprocess_start(INIT_APPLICATION, &second) != IpcOk || first == second) {
+    uapi_word_t grants[] = { IpcEndpointLog, IpcEndpointTime };
+    if(uprocess_start_with_services(INIT_APPLICATION, grants, 2, &first) != IpcOk ||
+       uprocess_start_with_services(INIT_APPLICATION, grants, 2, &second) != IpcOk || first == second) {
         ulog("error: init could not start applications\n");
         return 1;
     }

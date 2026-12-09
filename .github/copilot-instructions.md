@@ -93,6 +93,12 @@ validation if the kernel was only compiled.
 - Follow local C and assembly conventions and nearby APIs. Keep declarations
   in the corresponding headers, use existing memory/logging/synchronization
   helpers, and avoid broad refactors when a focused change is sufficient.
+- Document new or changed header interfaces in the existing Doxygen style,
+  including relevant parameters, return values, ownership and lifetimes,
+  preconditions, concurrency, errors, and ABI semantics. Keep those comments
+  current when behavior changes; do not rely on implementation comments as
+  a substitute. Keep comments in implementation code focused on non-obvious
+  reasoning or invariants.
 - Initialization order matters: boot sets up interrupts and logging, then
   physical memory and user API mappings, CPU/process/thread state, timers, and
   later services such as VFS. Before moving initialization, inspect its

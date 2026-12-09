@@ -74,10 +74,28 @@ phys_addr_t vmem_unmap(spc_t spc, void* virt);
  */
 phys_addr_t vmem_resolve(spc_t spc, void* virt);
 
-/** Whether a 4K page is present and accessible in user mode at every level. */
+/**
+ * Check whether the 4K page containing an address is user-readable.
+ *
+ * The address must be in the lower half, and every page-table level must be
+ * present and user-accessible. Large-page mappings are not accepted.
+ *
+ * @param spc    address space to inspect.
+ * @param virt   user virtual address.
+ * @return       true if accessible, false otherwise.
+ */
 bool vmem_user_readable(spc_t spc, uintptr_t virt);
 
-/** Whether a 4K page is present and writable in user mode at every level. */
+/**
+ * Check whether the 4K page containing an address is user-writable.
+ *
+ * The address must be in the lower half, and every page-table level must be
+ * present, user-accessible and writable. Large-page mappings are not accepted.
+ *
+ * @param spc    address space to inspect.
+ * @param virt   user virtual address.
+ * @return       true if accessible and writable, false otherwise.
+ */
 bool vmem_user_writable(spc_t spc, uintptr_t virt);
 
 /**

@@ -274,7 +274,6 @@ static ipc_status_t log_ipc_service(ipc_message_t* message) {
 static ipc_service_desc_t const log_ipc_desc = {
     .endpoint = IpcEndpointLog,
     .handler = log_ipc_service,
-    .bootstrap = true,
 };
 
 static ipc_service_desc_t const* log_ipc_extp(void) {

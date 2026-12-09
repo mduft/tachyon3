@@ -17,7 +17,12 @@ typedef uintptr_t (*syscall_handler_t)(syscall_t call, uintptr_t param0, uintptr
  */
 void sysc_init();
 
-/** Register process identity calls after core initialization. */
+/**
+ * Register the process identity syscall handler.
+ *
+ * The syscall interrupt must have been initialized with sysc_init().
+ * Call before user threads begin issuing syscalls.
+ */
 void sysc_register_info(void);
 
 /**

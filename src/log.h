@@ -8,9 +8,6 @@
 #include "uapi_abi.h"
 
 /**
- * The different levels a log an be written to.
- */
-/**
  * The actual type for the extension point callback.
  *
  * @param msg   the formatted message to write.

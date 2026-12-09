@@ -46,7 +46,21 @@ static bool app_load(spc_t space, app_image_t const* image) {
     return true;
 }
 
-static ipc_status_t app_launch(char const* bundle_name, bool init, thread_t** result) {
+static uapi_word_t app_grant_at(void const* grants, size_t index) {
+    uapi_word_t endpoint;
+    memcpy(&endpoint, (uint8_t const*)grants + index * sizeof(endpoint), sizeof(endpoint));
+    return endpoint;
+}
+
+static bool app_grant_services(process_t* process, void const* grants, size_t count) {
+    for(size_t i = 0; i < count; ++i)
+        if(!ipc_grant(process, (unsigned int)app_grant_at(grants, i)))
+            return false;
+    return true;
+}
+
+static ipc_status_t app_launch(char const* bundle_name, void const* grants,
+                               size_t grant_count, thread_t** result) {
     void const* bundle;
     size_t size;
     app_image_t image;
@@ -63,9 +77,9 @@ static ipc_status_t app_launch(char const* bundle_name, bool init, thread_t** re
         spc_delete(space);
         return IpcNoResources;
     }
-    if(init && !ipc_grant(process, IpcEndpointProcess)) {
+    if(!app_grant_services(process, grants, grant_count)) {
         prc_destroy(process);
-        fatal("cannot grant init process service\n");
+        return IpcNoResources;
     }
     if(!app_load(space, &image)) {
         prc_destroy(process);
@@ -84,7 +98,8 @@ static ipc_status_t app_launch(char const* bundle_name, bool init, thread_t** re
 
 static thread_t* app_start_internal(char const* bundle_name, bool init) {
     thread_t* thread = NULL;
-    ipc_status_t status = app_launch(bundle_name, init, &thread);
+    uapi_word_t grants[] = { IpcEndpointLog, IpcEndpointTime, IpcEndpointProcess };
+    ipc_status_t status = app_launch(bundle_name, grants, init ? 3 : 2, &thread);
     if(status != IpcOk)
         error("cannot start application bundle '%s' (status %d)\n", bundle_name, status);
     return thread;
@@ -98,34 +113,74 @@ thread_t* app_start_init(char const* bundle_name) {
     return app_start_internal(bundle_name, true);
 }
 
-static ipc_status_t app_ipc_service(ipc_message_t* message) {
-    if(message->method == IpcProcessWaitOthers) {
-        if(message->length)
-            return IpcInvalidMessage;
-        return prc_wait_others() ? IpcWouldBlock : IpcOk;
-    }
-    if(message->method != IpcProcessStart)
-        return IpcUnsupported;
+typedef struct {
+    char name[IPC_NAME_MAX + 1];
+    void const* grants;
+    size_t grant_count;
+} app_start_request_t;
+
+static ipc_status_t app_read_start_name(ipc_message_t const* message, char* name) {
     if(!message->length || message->length > IPC_NAME_MAX)
         return IpcInvalidMessage;
-    char name[IPC_NAME_MAX + 1];
     for(size_t i = 0; i < message->length; ++i) {
         if(!message->data[i])
             return IpcInvalidMessage;
         name[i] = message->data[i];
     }
     name[message->length] = 0;
+    return IpcOk;
+}
+
+static ipc_status_t app_read_start_with_services(ipc_message_t const* message,
+                                                  app_start_request_t* request) {
+    size_t name_size = sizeof(ipc_process_start_services_t);
+    if(message->length < name_size || (message->length - name_size) % sizeof(uapi_word_t))
+        return IpcInvalidMessage;
+    memcpy(request->name, message->data, name_size);
+    size_t i = 0;
+    while(i < name_size && request->name[i])
+        ++i;
+    if(!i || i == name_size)
+        return IpcInvalidMessage;
+    request->grants = message->data + name_size;
+    request->grant_count = (message->length - name_size) / sizeof(uapi_word_t);
+    /* Validate every delegation before creating or scheduling the process. */
+    for(i = 0; i < request->grant_count; ++i)
+        if(!ipc_has_access(thr_current()->parent, app_grant_at(request->grants, i)))
+            return IpcInvalidEndpoint;
+    return IpcOk;
+}
+
+static ipc_status_t app_ipc_start(ipc_message_t* message) {
+    app_start_request_t request = { .grants = NULL, .grant_count = 0 };
+    ipc_status_t status = message->method == IpcProcessStart ?
+        app_read_start_name(message, request.name) : app_read_start_with_services(message, &request);
+    if(status != IpcOk)
+        return status;
     thread_t* thread;
-    ipc_status_t status = app_launch(name, false, &thread);
+    status = app_launch(request.name, request.grants, request.grant_count, &thread);
     if(status == IpcOk)
         message->value = thread->parent->id;
     return status;
 }
 
+static ipc_status_t app_ipc_service(ipc_message_t* message) {
+    switch(message->method) {
+    case IpcProcessStart:
+    case IpcProcessStartWithServices:
+        return app_ipc_start(message);
+    case IpcProcessWaitOthers:
+        if(message->length)
+            return IpcInvalidMessage;
+        return prc_wait_others() ? IpcWouldBlock : IpcOk;
+    default:
+        return IpcUnsupported;
+    }
+}
+
 static ipc_service_desc_t const app_ipc_desc = {
     .endpoint = IpcEndpointProcess,
     .handler = app_ipc_service,
-    .bootstrap = false,
 };
 
 static ipc_service_desc_t const* app_ipc_extp(void) {

@@ -35,7 +35,7 @@ USER_LIB := $(USER_BUILD)/libu.a
 all-apps: $(HELLO_BUNDLE) $(IPC_BUNDLE) $(INIT_BUNDLE) $(HELLO_INIT_BUNDLE)
 USER_FLAGS := -std=gnu99 -Wall -Wextra -Werror -ffreestanding -fno-pie -fno-stack-protector \
 	-fno-asynchronous-unwind-tables -mno-red-zone -mno-sse -I$(SOURCEDIR)/src -I$(SOURCEDIR)/libs/libu
--include $(USER_BUILD)/hello.d $(USER_BUILD)/ipc.d $(USER_BUILD)/init.d $(USER_BUILD)/hello-init.d $(USER_BUILD)/start-init.d $(USER_BUILD)/start-child.d $(USER_BUILD)/umain.d
+-include $(USER_BUILD)/hello.d $(USER_BUILD)/ipc.d $(USER_BUILD)/init.d $(USER_BUILD)/hello-init.d $(USER_BUILD)/start-init.d $(USER_BUILD)/start-child.d $(USER_BUILD)/start-unpriv.d $(USER_BUILD)/umain.d
 
 $(USER_BUILD)/hello.o: apps/hello/hello.c libs/libu/libu.h
 $(USER_BUILD)/ipc.o: apps/ipc/ipc.c libs/libu/libu.h
@@ -44,7 +44,8 @@ $(USER_BUILD)/hello-init.o: apps/init/init.c libs/libu/libu.h
 $(USER_BUILD)/hello-init.o: USER_FLAGS += -DINIT_APPLICATION='"hello.tapp"'
 $(USER_BUILD)/start-init.o: tests/start-init.c libs/libu/libu.h
 $(USER_BUILD)/start-child.o: tests/start-child.c libs/libu/libu.h
-$(USER_BUILD)/hello.o $(USER_BUILD)/ipc.o $(USER_BUILD)/init.o $(USER_BUILD)/hello-init.o $(USER_BUILD)/start-init.o $(USER_BUILD)/start-child.o:
+$(USER_BUILD)/start-unpriv.o: tests/start-unpriv.c libs/libu/libu.h
+$(USER_BUILD)/hello.o $(USER_BUILD)/ipc.o $(USER_BUILD)/init.o $(USER_BUILD)/hello-init.o $(USER_BUILD)/start-init.o $(USER_BUILD)/start-child.o $(USER_BUILD)/start-unpriv.o:
 	@mkdir -p "$(dir $@)"
 	$(CC) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
 
@@ -170,11 +171,11 @@ test-ipc: all-kernel
 		TACHYON_TEST_IPC_CANCELLED TACHYON_TEST_REAPED
 	@python3 "$(SOURCEDIR)/tests/apps-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" ipc
 
-test-start: all-kernel $(USER_BUILD)/start-init.tapp $(USER_BUILD)/start-child.tapp
+test-start: all-kernel $(USER_BUILD)/start-init.tapp $(USER_BUILD)/start-child.tapp $(USER_BUILD)/start-unpriv.tapp
 	@mkdir -p "$(BOOT_TEST_DIR)/start-test"
 	@printf 'invalid bundle' > "$(BOOT_TEST_DIR)/start-test/bad.tapp"
 	@$(RD) c "$(BOOT_TEST_DIR)/start-test/start.rd" "$(USER_BUILD)/start-init.tapp" \
-		"$(USER_BUILD)/start-child.tapp" "$(BOOT_TEST_DIR)/start-test/bad.tapp"
+		"$(USER_BUILD)/start-child.tapp" "$(USER_BUILD)/start-unpriv.tapp" "$(BOOT_TEST_DIR)/start-test/bad.tapp"
 	@python3 "$(SOURCEDIR)/tests/apps-boot.py" "$(QEMU)" "$(KERNEL)" \
 		"$(BOOT_TEST_DIR)/start-test/start.rd" "$(BOOT_TEST_TIMEOUT)" start
 

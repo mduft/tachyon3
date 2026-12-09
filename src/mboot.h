@@ -8,7 +8,9 @@
 #include "rd.h"
 
 /**
- * Tries to find an initial RAM disc from the multiboot header
- * passed to the kernel upon boot
+ * Find and globally map the initial RAM disk from the Multiboot modules.
+ *
+ * @param length    receives the module's size in bytes, or zero if not found.
+ * @return          mapped RAM disk header, or NULL if no disk was found.
  */
 rd_header_t* mboot_find_rd(size_t* length);

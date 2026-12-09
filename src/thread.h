@@ -82,16 +82,16 @@ typedef struct _tag_thread_t {
     uint8_t syscall;                    /**< indicates whether the thread is in a syscall */
     uint64_t preempt_at;                /**< absolute point in system time to interrupt thread at latest */
     struct _tag_thread_t* reap_next;    /**< deferred cleanup queue linkage */
-    struct _tag_thread_t* ready_next;
-    struct _tag_thread_t* ready_prev;
-    bool ready_queued;
-    struct _tag_thread_t* wait_next;
-    uintptr_t wait_object;
-    bool wait_queued;
-    syscall_t ipc_operation;
-    uintptr_t ipc_handle;
-    uintptr_t ipc_buffer;
-    ipc_message_t ipc_message;          /**< bounded snapshot for a blocked send */
+    struct _tag_thread_t* ready_next;   /**< next entry in the intrusive ready queue. */
+    struct _tag_thread_t* ready_prev;   /**< previous entry in the intrusive ready queue. */
+    bool ready_queued;                 /**< whether the thread is in a ready queue. */
+    struct _tag_thread_t* wait_next;   /**< next entry in the scheduler wait list. */
+    uintptr_t wait_object;             /**< wait key supplied to sched_wait(). */
+    bool wait_queued;                  /**< whether the thread is in the wait list. */
+    syscall_t ipc_operation;           /**< pending IPC syscall, or zero when none. */
+    uintptr_t ipc_handle;              /**< endpoint or channel handle for pending IPC. */
+    uintptr_t ipc_buffer;              /**< saved user buffer address; revalidated on resume. */
+    ipc_message_t ipc_message;         /**< snapshot for a pending send or service call. */
 } thread_t;
 
 /* forward for thread start */

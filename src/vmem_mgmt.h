@@ -114,6 +114,16 @@ void vmem_mgmt_clobber_spc(spc_t space);
  * have to specify a target address space.
  */
 void vmem_mgmt_add_global_mapping(phys_addr_t phys, void* virt, uint32_t flags);
+
+/**
+ * Remove a virtual address from the global mapping registry.
+ *
+ * This prevents the mapping from being installed in future address spaces;
+ * it does not itself unmap the address in existing spaces.
+ *
+ * @param virt  registered virtual address to remove.
+ * @return      true if removed, false if no matching entry was registered.
+ */
 bool vmem_mgmt_remove_global_mapping(void* virt);
 
 /**

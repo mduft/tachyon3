@@ -20,8 +20,18 @@ extern volatile bool boottest_user_abort_expected;
  * Must be called right before the scheduler is started.
  */
 void boottest_start(void);
+
+/**
+ * Check and record a terminated thread before the lifecycle worker frees it.
+ *
+ * @param thread    terminated thread whose process and stack are still valid.
+ */
 void boottest_thread_reaped(thread_t const* thread);
+
+/** Run scenario-specific checks after the lifecycle worker drains its queue. */
 void boottest_lifecycle(void);
+
+/** Verify cleanup, report the test result, and halt after shutdown begins. */
 void boottest_shutdown(void);
 
 #endif

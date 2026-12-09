@@ -19,6 +19,33 @@
 #include "vmem.h"
 #include "pmem.h"
 #include "ldsym.h"
+#include "extp.h"
+#include "ipc.h"
+
+#define TEST_ENDPOINT 97u
+
+static ipc_status_t test_ipc_service(ipc_message_t* message) {
+    message->value = TEST_ENDPOINT;
+    return IpcOk;
+}
+
+static ipc_service_desc_t const test_ipc_desc = {
+    .endpoint = TEST_ENDPOINT,
+    .handler = test_ipc_service,
+};
+
+static ipc_service_desc_t const* test_ipc_extp(void) {
+    return &test_ipc_desc;
+}
+
+INSTALL_EXTENSION(EXTP_IPC_SERVICE, test_ipc_extp, "boot test")
+
+static void boottest_grant(process_t* process) {
+    if(process && (!ipc_grant(process, IpcEndpointLog) ||
+                   !ipc_grant(process, IpcEndpointTime) ||
+                   !ipc_grant(process, TEST_ENDPOINT)))
+        fatal("boot test: cannot grant IPC services\n");
+}
 
 /*
  * Boot test scenarios. The harness (tests/boot.sh) judges the outcome by the
@@ -202,7 +229,9 @@ static void SECTION(SECT_USER_CODE) user_basic(uapi_desc_t const* uapi) {
     message.method = IpcTimeUptime;
     message.length = 0;
     message.value = 0;
-    if(uapi->syscall(SysIpcCall, 99, (uintptr_t)&message) != IpcInvalidEndpoint ||
+    if(uapi->syscall(SysIpcCall, TEST_ENDPOINT, (uintptr_t)&message) != IpcOk ||
+       message.value != TEST_ENDPOINT ||
+       uapi->syscall(SysIpcCall, 99, (uintptr_t)&message) != IpcInvalidEndpoint ||
        uapi->syscall(SysIpcCall, IpcEndpointTime, (uintptr_t)&message) != IpcOk)
         uapi->log(Error, msg_pointer);
     message.version = 0;
@@ -468,6 +497,8 @@ void boottest_start(void) {
     if(scenario == ScenarioChannel) {
         process_t* creator = prc_new(spc_new(), PrioHighest);
         process_t* peer = prc_new(spc_new(), PrioNormal);
+        boottest_grant(creator);
+        boottest_grant(peer);
         thread_t* first = creator ? thr_create(creator, user_channel_creator, IsolationUser) : NULL;
         thread_t* second = peer ? thr_create(peer, user_channel_peer, IsolationUser) : NULL;
         if(!first || !second)
@@ -480,6 +511,7 @@ void boottest_start(void) {
     }
     if(scenario == ScenarioChannelCancel) {
         process_t* process = prc_new(spc_new(), PrioNormal);
+        boottest_grant(process);
         thread_t* first = process ? thr_create(process, user_channel_cancelled, IsolationUser) : NULL;
         thread_t* second = process ? thr_create(process, user_channel_canceller, IsolationUser) : NULL;
         if(!first || !second)
@@ -557,6 +589,7 @@ void boottest_start(void) {
         boottest_user_abort_expected = (expected_user_state() == Aborting);
 
         process_t* uproc = prc_new(spc_new(), PrioNormal);
+        boottest_grant(uproc);
         thread_t* uthr = uproc ? thr_create(uproc, user_entry, IsolationUser) : NULL;
         if(!uthr) {
             fatal("boot test: failed to create user thread\n");
@@ -573,6 +606,7 @@ void boottest_start(void) {
         }
         if(scenario == ScenarioReapBusy) {
             process_t* busy_process = prc_new(spc_new(), PrioNormal);
+            boottest_grant(busy_process);
             thread_t* busy = busy_process ? thr_create(busy_process, user_busy, IsolationUser) : NULL;
             if(!busy)
                 fatal("boot test: cannot create busy process\n");

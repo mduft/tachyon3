@@ -73,9 +73,11 @@
 /** maximum size for the mapped uapi code */
 #define UAPI_MAX_SZ         0x10000
 
-/** the per-process heap region start */
+/** First address of the user application image region. */
 #define APP_IMAGE_START     0x0000000000400000
+/** End of the user application image region, exclusive. */
 #define APP_IMAGE_END       0x0000000004000000
+/** the per-process heap region start */
 #define PHEAP_START         APP_IMAGE_END
 /** the per-process heap region end */
 #define PHEAP_END           0x0000700000000000 - UAPI_MAX_SZ

@@ -9,7 +9,8 @@
 #include "spl.h"
 #include "heap.h"
 #include "stka.h"
-#include "ipc.h"
+
+struct _tag_ipc_handle_t;
 
 /**
  * The descriptor of a process. Holds all relevant
@@ -21,9 +22,10 @@ typedef struct _tag_process_t {
     priority_t priority;    /**< the process' priority */
     spinlock_t lock;        /**< a process lock, locked whenever the process is modified */
     tid_t ctid;             /**< the current thread id counter - each new thread gets ctid++ */
-    uint32_t ipc_endpoints; /**< provisioned bootstrap IPC endpoints */
-    ipc_handle_t ipc_handles[IPC_HANDLE_COUNT];
-    uintptr_t ipc_generation;
+    uint8_t* ipc_endpoints; /**< endpoint-indexed kernel service grants. */
+    size_t ipc_endpoint_count; /**< number of entries in ipc_endpoints. */
+    struct _tag_ipc_handle_t* ipc_handles; /**< process-local channel handle table. */
+    size_t ipc_handle_count; /**< number of slots in ipc_handles. */
     list_t* threads;        /**< the list of all currently alive threads */
     heap_t heap;            /**< the process' heap for it's address space */
     stack_allocator_t* stka;/**< heap to allocate stack space from */
@@ -57,15 +59,33 @@ process_t* prc_new(spc_t space, priority_t priority);
  */
 process_t* prc_destroy(process_t* prc);
 
-/** Enable shutdown after initial process creation has completed. */
+/** Allow the lifecycle worker to begin shutdown after initial process creation. */
 void prc_enable_shutdown(void);
 
-/** Atomically prevent further process creation if only the kernel remains. */
+/**
+ * Atomically begin shutdown when enabled and only the kernel process remains.
+ *
+ * @return true if shutdown began and further process creation is prevented.
+ */
 bool prc_begin_shutdown(void);
 
-/** Number of processes other than the kernel, including those being created or destroyed. */
+/**
+ * Count processes other than the kernel, including those being created or
+ * destroyed.
+ *
+ * @return current number of user processes.
+ */
 size_t prc_user_count(void);
-/** Wait until no other user process remains; interrupts must be disabled. */
+
+/**
+ * Register the current user thread to wait while another user process exists.
+ *
+ * Interrupts must be disabled across the condition check and registration.
+ * This does not switch contexts; a blocking syscall must save its
+ * continuation and schedule. The count is system-wide, not a child count.
+ *
+ * @return true if registered to wait, false if no other user process remains.
+ */
 bool prc_wait_others(void);
 
 /**
