@@ -10,6 +10,10 @@
 #define IRQ_SPURIOUS            IRQ_NUM(-3)
 #define IRQ_ERROR               IRQ_NUM(-2)
 #define IRQ_LAPIC_TIMER         IRQ_NUM(-1)
+#define IRQ_TLB                 240
+#define IRQ_RESCHEDULE          241
+#define IRQ_TIMER_UPDATE        242
+#define IRQ_CPU_STOP            243
 
 #define APIC_GLOBAL_ENABLE      (1 << 11)
 #define APIC_BSP                (1 << 8)
@@ -139,3 +143,12 @@ bool lapic_is_enabled();
  * @return true if the timer could be programmed.
  */
 bool lapic_timer_start_ap(void);
+
+/**
+ * Send a fixed-delivery IPI with interrupts disabled on the current CPU.
+ *
+ * @param id target xAPIC ID (at most 255).
+ * @param vector interrupt vector (32 through 255).
+ * @return true if delivery completed; false on invalid input or timeout.
+ */
+bool lapic_send_ipi(uint32_t id, uint32_t vector);

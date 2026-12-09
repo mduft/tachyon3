@@ -8,10 +8,14 @@
 #include "list.h"
 #include "kheap.h"
 #include "systime.h"
+#include "intr.h"
+#include "lapic.h"
+#include "cpu.h"
 
 // TODO: per CPU?
 static tmr_gen_t* _generator = NULL;
 static list_t* _timers = NULL;
+static uint32_t timer_cpu;
 
 typedef struct {
     uint64_t expire;    /**< timer expiration target time */
@@ -20,6 +24,12 @@ typedef struct {
 } tmr_t;
 
 static void tmr_handle_tick();
+
+static bool tmr_update_handler(interrupt_t* state) {
+    lapic_eoi();
+    tmr_handle_tick();
+    return true;
+}
 
 static void tmr_init_handler(char const* tag, extp_func_t cb, char const* descr) {
     // TODO: choose best, for now, take first.
@@ -43,6 +53,8 @@ static void tmr_init_handler(char const* tag, extp_func_t cb, char const* descr)
     }
 
 void tmr_init() {
+    timer_cpu = cpu_current_id();
+    intr_add(IRQ_TIMER_UPDATE, tmr_update_handler);
     // find all timesource extensions, and choose one of them!
     // maybe make this configurable somehow? kernel command line?
     // config file?
@@ -55,18 +67,20 @@ void tmr_init() {
 }
 
 static void tmr_resched_sorted(tmr_t* tmr) {
-    list_node_t* preceeding = list_begin(_timers);
+    list_node_t* preceding = NULL;
+    list_node_t* node = list_begin(_timers);
 
-    while(preceeding) {
-        tmr_t* other = (tmr_t*)preceeding->data;
+    while(node) {
+        tmr_t const* other = node->data;
 
         if(other->expire >= tmr->expire)
             break;
 
-        preceeding = preceeding->next;
+        preceding = node;
+        node = node->next;
     }
 
-    list_insert(_timers, preceeding, tmr);
+    list_insert(_timers, preceding, tmr);
 }
 
 static void tmr_handle_expired(tmr_t* tmr) {
@@ -100,9 +114,7 @@ static void tmr_do_handle_tick() {
 }
 
 static void tmr_set_next_tick() {
-    // first handle all that are due already to save reprogramming
     uint64_t current = systime();
-    tmr_do_handle_tick();
 
     list_node_t* node = list_begin(_timers);
 
@@ -122,6 +134,7 @@ static void tmr_set_next_tick() {
 }
 
 bool tmr_schedule(tmr_cb_t callback, uint64_t us, bool oneshot) {
+    INTR_KERNEL_GUARD;
     if(!callback) {
         warn("timer without callback!\n");
         return false;
@@ -139,12 +152,16 @@ bool tmr_schedule(tmr_cb_t callback, uint64_t us, bool oneshot) {
     pt->period = (oneshot ? 0 : us);
 
     tmr_resched_sorted(pt);
-    tmr_set_next_tick();
+    if(cpu_current_id() == timer_cpu)
+        tmr_set_next_tick();
+    else if(!lapic_send_ipi(timer_cpu, IRQ_TIMER_UPDATE))
+        fatal("cannot update timer owner CPU\n");
 
     return true;
 }
 
 static void tmr_handle_tick() {
+    tmr_do_handle_tick();
     tmr_set_next_tick();
 }
 

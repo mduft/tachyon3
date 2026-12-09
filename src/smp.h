@@ -28,3 +28,12 @@ size_t smp_parked_count(void);
  * interrupts disabled.
  */
 void smp_schedule_aps(void);
+
+/**
+ * Stop every successfully started AP before the BSP halts. Terminal operation,
+ * called by the BSP lifecycle thread with interrupts disabled, kernel ownership,
+ * and no resource locks or shared-kernel scopes held. Temporarily drops kernel
+ * ownership so APs can finish operations and acknowledge their stop interrupts.
+ * Removes stopped CPUs from TLB participation; timeout or IPI failure is fatal.
+ */
+void smp_halt_aps(void);

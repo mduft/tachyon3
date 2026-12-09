@@ -97,3 +97,21 @@ bool lapic_is_bsp() {
     uint64_t apic = msr_read(IA32_APIC_BASE);
     return (apic & APIC_BSP) != 0;
 }
+
+bool lapic_send_ipi(uint32_t id, uint32_t vector) {
+    if(intr_state() || id > 255 || vector < 32 || vector > 255)
+        return false;
+    for(unsigned int phase = 0; phase < 2; ++phase) {
+        size_t tries = 0;
+        while(APIC_REG(APIC_REG_ICR0) & (1u << 12)) {
+            if(++tries == 10000000)
+                return false;
+            asm volatile("pause");
+        }
+        if(!phase) {
+            APIC_REG(APIC_REG_ICR1) = id << 24;
+            APIC_REG(APIC_REG_ICR0) = vector;
+        }
+    }
+    return true;
+}

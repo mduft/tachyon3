@@ -72,6 +72,34 @@ void intr_smp_enter(void);
 void intr_smp_leave(void);
 
 /**
+ * Release owned kernel serialization with interrupts disabled. Only use after
+ * the old interrupt context is no longer referenced, at shared-scope completion,
+ * or during terminal CPU shutdown. No shared object may remain in use.
+ */
+void intr_smp_release(void);
+
+/**
+ * Enter a serialized shared-kernel operation, preserving prior lock ownership.
+ * Disables interrupts until intr_kernel_end(). Scopes may nest but must not
+ * schedule or retain pointers into mutable shared objects after completion.
+ *
+ * @return true if this scope acquired the kernel lock.
+ */
+bool intr_kernel_begin(void);
+
+/**
+ * Complete a shared-kernel scope, restoring interrupt nesting and releasing
+ * only the ownership acquired by its matching begin.
+ *
+ * @param acquired value returned by intr_kernel_begin().
+ */
+void intr_kernel_end(bool* acquired);
+
+/** Function-local scope; cleanup covers every ordinary return and error path. */
+#define INTR_KERNEL_GUARD \
+    bool _kernel_guard __attribute__((cleanup(intr_kernel_end))) = intr_kernel_begin()
+
+/**
  * Register an interrupt handler for a specific interrupt
  * gate.
  *

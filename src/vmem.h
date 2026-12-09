@@ -3,6 +3,13 @@
 
 #pragma once
 
+/**
+ * @file
+ * Mapping updates and page-table reads acquire shared-kernel scopes internally.
+ * Updates finish acknowledged TLB invalidation before return. Callers own the
+ * address-space and page lifetimes; a resolved address is not a retained reference.
+ */
+
 #include "tachyon.h"
 
 /**

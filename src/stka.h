@@ -3,6 +3,13 @@
 
 #pragma once
 
+/**
+ * @file
+ * Stack allocation, growth and release are serialized internally. Callers own
+ * allocator/stack lifetimes and must not free a stack used by a selected thread
+ * or interrupt handler. Temporary paging mappings remain inside kernel scopes.
+ */
+
 #include "tachyon.h"
 #include "heap.h"
 #include "list.h"

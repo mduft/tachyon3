@@ -7,8 +7,10 @@
 #include <log.h>
 #include "paging.h"
 #include "uapi.h"
+#include "tlb.h"
 
 spc_t spc_new() {
+    INTR_KERNEL_GUARD;
     // FIXME: would need far less room for a pml4 (64-bit only!)
     spc_t sp = (spc_t)pmem_alloc(PAGE_SIZE_4K, PAGE_SIZE_4K);
 
@@ -29,6 +31,8 @@ spc_t spc_new() {
 }
 
 void spc_delete(spc_t target) {
+    INTR_KERNEL_GUARD;
+    tlb_shootdown();
     vmem_mgmt_clobber_spc(target);
     pmem_free(target, PAGE_SIZE_4K);
 }
@@ -43,5 +47,5 @@ void spc_switch(spc_t target) {
     if(target == spc_current())
         return;
 
-    asm volatile("mov %0, %%cr3" :: "r"(target));
+    asm volatile("mov %0, %%cr3" :: "r"(target) : "memory");
 }

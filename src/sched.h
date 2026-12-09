@@ -28,6 +28,8 @@ void sched_schedule();
 /**
  * Yields the current thread, giving up it's remaining timeslice.
  * Calls sched_schedule() to make another thread current.
+ * Requires an interrupt continuation, disabled interrupts and kernel handoff
+ * ownership. Does not override remote termination already requested.
  */
 void sched_yield();
 
@@ -40,6 +42,8 @@ void sched_start();
 
 /**
  * Register a runnable or waiting thread with the scheduler.
+ * Serialized internally. A selected thread is never duplicated in a ready
+ * queue. Callers own the thread lifetime across scheduler API calls.
  *
  * @param thread    the thread to register.
  */
@@ -86,6 +90,8 @@ void sched_lifecycle_wait(void);
  * Kernel threads must enter a scheduling interrupt, as lifecycle does;
  * arbitrary C call stacks are not suspended.
  * A call to sched_wake with the same id makes all matching waiters runnable.
+ * Hold a shared-kernel scope across the condition check and registration,
+ * and complete that scope before entering the scheduling interrupt.
  *
  * @param thread    runnable or already waiting thread to block.
  * @param oid       the object-id to block on.
@@ -103,6 +109,7 @@ void sched_wake(uintptr_t oid);
  * Remove a thread's wait registration and make it runnable.
  *
  * Does nothing if the thread is not waiting; does not switch contexts.
+ * A remotely running thread remains owned by that CPU, not queued elsewhere.
  *
  * @param thread    thread to unblock.
  */
@@ -120,7 +127,7 @@ void sched_cancel_wait(thread_t* thread);
 /**
  * Queue an already terminated, non-current thread for deferred cleanup.
  *
- * @param thread    thread in Exited or Aborting state, not the current thread.
+ * @param thread    thread in Exited or Aborting state, not selected on any CPU.
  */
 void sched_terminate(thread_t* thread);
 

@@ -51,12 +51,34 @@ Rules that protect the kernel from silent breakage. Details live in the code.
 - No SSE/FPU, no red zone in kernel code; keep the existing compile flags.
 - Inline assembly must declare all clobbers/outputs (a bad `rdtsc` once produced
   garbage timestamps and broke timers).
-- The SMP kernel lock serializes kernel execution. Release it only after
+- Interrupt dispatch and scheduler handoff use the SMP kernel lock. Release it only after
   interrupt return has finished accessing the old context; otherwise another
-  CPU may schedule or reap it too early. Kernel threads are BSP-only, and at
-  most one CPU may run a user process until page-table mutation and TLB
-  shootdowns are made safe across CPUs. Flush local global mappings on lock
-  acquisition. Nested faults and NMIs are not a supported recovery mechanism.
+  CPU may schedule or reap it too early. The lifecycle thread stays on the BSP
+  for initialization and terminal shutdown. User processes may run on multiple CPUs;
+  mapping changes must complete acknowledged TLB shootdowns before page reuse.
+  The dedicated IPI must not save thread state or take the kernel lock; CPUs
+  waiting for that lock must poll invalidation requests. Flush global mappings
+  only for acknowledged mapping changes, not as a side effect of lock acquisition.
+  Nested faults and NMIs are not a supported recovery mechanism.
+- Ordinary kernel threads run concurrently without an opt-in scope. Shared
+  memory, process/thread and IPC mutations use compatibility scopes; complete
+  scopes before scheduling. Keep lock order kernel scope -> subsystem lock ->
+  logging/device lock. Clock snapshots and physical allocation are independently
+  synchronized. Callers own lifetimes and synchronize their own shared data.
+- Temporary paging slots and the global mapping registry remain shared: hold
+  the kernel scope across every temporary mapping's entire lifetime. Generic
+  resource-lock waiters must poll TLB requests with interrupts disabled.
+- A selected thread is not in a ready queue. Remote wakeup must not duplicate
+  it; remote exit must request a reschedule rather than retiring its context.
+  Yield must not overwrite an already requested termination.
+- Save/restore x87/MMX/SSE registers eagerly at interrupt entry/return; keep
+  AVX/XSAVE and user FS/GS-base writes disabled until their state is supported.
+- Generic timer insertion must preserve the sorted queue and never execute
+  callbacks inline. AP registration notifies the BSP; only the BSP programs
+  the generic timer and dispatches its callbacks.
+- Before BSP halt, drop kernel ownership without holding resource locks and
+  request terminal AP stops. A stopped CPU leaves TLB participation under
+  kernel ownership, releases ownership, acknowledges, and never resumes.
 - AP startup pages and contexts are retained even on timeout: a late AP may
   still execute them. Never allow real-mode emulation to modify conventional
   memory after an AP startup page is claimed.
@@ -71,6 +93,9 @@ Rules that protect the kernel from silent breakage. Details live in the code.
   on resume; process-count changes wake waiters before interrupts are enabled.
 - A fresh thread selected inside an interrupt must inherit interrupt-disable
   nesting until the assembly return, so scheduler locks cannot re-enable interrupts.
+- Ordinary spinlocks keep interrupts disabled until release. The scheduler's
+  context handoff uses the explicit noirq lock operations because acquisition
+  and release can occur under different thread contexts.
 
 ## Tooling
 - Use the system `gdb` for QEMU sessions; the toolchain gdb cannot parse QEMU's

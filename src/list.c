@@ -45,6 +45,7 @@ void list_insert(list_t* list, list_node_t* node, void const* data) {
     new_node->data = data;
 
     if(!node) {
+        new_node->next = list->head;
         list->head = new_node;
 
         if(!list->tail)

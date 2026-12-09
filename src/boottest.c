@@ -26,6 +26,13 @@
 #include "lapic.h"
 #include "smp.h"
 #include "systime.h"
+#include "spl.h"
+#include "intr.h"
+#include "tlb.h"
+#include "vmem_mgmt.h"
+#include "paging.h"
+#include "tsc.h"
+#include "tmr.h"
 
 #define TEST_ENDPOINT 97u
 
@@ -36,10 +43,27 @@ static process_t** smp_process_ptrs;
 static size_t smp_processes;
 static size_t smp_reaped;
 static bool smp_parallel;
+static bool smp_shared;
+static bool smp_shared_parallel;
 static bool channel_ready;
+static bool kernel_smp_done;
+static uint32_t kernel_smp_ap;
+static uint32_t kernel_smp_bsp;
+static bool tlb_reader_ready;
+static bool tlb_reader_done;
+static process_t* tlb_process;
+static phys_addr_t tlb_old_page;
+static phys_addr_t tlb_new_page;
+static unsigned int parallel_active;
+static unsigned int parallel_done;
+static unsigned int parallel_records;
+static thread_t* remote_thread;
+static phys_addr_t remote_page;
 
 static ipc_status_t test_ipc_service(ipc_message_t* message) {
     if(message->method == 2 && smp_seen) {
+        if(smp_shared && thr_current()->parent->scheduled > 1)
+            smp_shared_parallel = true;
         size_t active = 0;
         for(size_t i = 0; i < smp_processes; ++i)
             if(smp_process_ptrs[i] && smp_process_ptrs[i]->scheduled)
@@ -59,7 +83,33 @@ static ipc_status_t test_ipc_service(ipc_message_t* message) {
     }
     if(message->method == 3)
         channel_ready = true;
-    message->value = message->method == 4 ? channel_ready : TEST_ENDPOINT;
+    if(message->method == 6) {
+        APIC_REG(APIC_REG_LVT_TIMER) |= APIC_TIMER_MASKED;
+        tlb_reader_ready = true;
+        sched_wake((uintptr_t)&tlb_reader_ready);
+    }
+    if(message->method == 7) {
+        APIC_REG(APIC_REG_LVT_TIMER) &= ~APIC_TIMER_MASKED;
+        tlb_reader_done = true;
+    }
+    if(message->method == 8)
+        APIC_REG(APIC_REG_LVT_TIMER) |= APIC_TIMER_MASKED;
+    if(message->method == 9) {
+        /* Service dispatch serializes this observation with receive registration. */
+        uintptr_t handle = message->value;
+        message->value = 0;
+        for(list_node_t* node = list_begin(thr_current()->parent->threads); node; node = node->next) {
+            thread_t const* thread = (thread_t const*)node->data;
+            if(thread->ipc_operation == SysIpcRecv && thread->ipc_handle == handle) {
+                message->value = 1;
+                break;
+            }
+        }
+        return IpcOk;
+    }
+    message->value = message->method == 2 ? smp_seen_count == smp_parked_count() :
+                     message->method == 4 ? channel_ready :
+                     message->method == 5 ? __atomic_load_n(&kernel_smp_done, __ATOMIC_ACQUIRE) : TEST_ENDPOINT;
     return IpcOk;
 }
 
@@ -89,6 +139,14 @@ static void boottest_grant(process_t* process) {
 typedef enum {
     ScenarioBasic,          /* user thread does a syscall and exits */
     ScenarioSmp,            /* user threads execute and call services on APs */
+    ScenarioSmpShared,      /* multiple threads execute in one address space */
+    ScenarioKernelSmp,      /* kernel thread migrates between BSP and AP */
+    ScenarioKernelLockSchedule, /* scheduling with a spinlock must fail */
+    ScenarioKernelLockScope, /* acquiring kernel ownership inside a resource lock must fail */
+    ScenarioTlb,            /* remote user translation invalidation */
+    ScenarioKernelParallel, /* ordinary kernel computation and services overlap */
+    ScenarioKernelScopeSchedule, /* scheduling inside shared-kernel scope must fail */
+    ScenarioRemoteThread,   /* wake and terminate a remotely running thread */
     ScenarioChannel,        /* bounded FIFO, blocked send/receive, peer closure */
     ScenarioChannelCancel,  /* another thread closes a blocked operation's handle */
     ScenarioUserNull,       /* user thread touches an unmapped page; must be killed, kernel survives */
@@ -167,18 +225,272 @@ static char const SECTION(SECT_USER_DATA) msg_channel_peer[] = "TACHYON_TEST_IPC
 static char const SECTION(SECT_USER_DATA) msg_channel_error[] = "error: IPC channel test failed\n";
 static char const SECTION(SECT_USER_DATA) msg_channel_cancelled[] = "TACHYON_TEST_IPC_CANCELLED\n";
 
+static void SECTION(SECT_USER_CODE) user_extended_set(uintptr_t value) {
+    uint32_t mxcsr = 0x1f80 | (((value >> 20) & 3) << 13);
+    uint16_t control = 0x037f | (((value >> 20) & 3) << 10);
+    asm volatile("ldmxcsr %0; fldcw %1; fildq %2; movq %3, %%xmm0"
+                 :: "m"(mxcsr), "m"(control), "m"(value), "r"(value) : "memory");
+}
+
+static bool SECTION(SECT_USER_CODE) user_extended_check(uintptr_t value) {
+    uintptr_t xmm, x87;
+    uint32_t mxcsr;
+    uint16_t control;
+    asm volatile("movq %%xmm0, %0; fistpq %1; fildq %4; stmxcsr %2; fnstcw %3"
+                 : "=r"(xmm), "=m"(x87), "=m"(mxcsr), "=m"(control)
+                 : "m"(value) : "memory");
+    return xmm == value && x87 == value &&
+        mxcsr == (0x1f80 | (((value >> 20) & 3) << 13)) &&
+        control == (0x037f | (((value >> 20) & 3) << 10));
+}
+
 static void SECTION(SECT_USER_CODE) user_smp(uapi_desc_t const* uapi) {
     ipc_message_t message;
+    user_extended_set((uintptr_t)&message);
     message.version = IPC_MESSAGE_VERSION;
     message.method = 2;
     message.length = 0;
     message.value = 0;
-    for(size_t round = 0; round < 4; ++round) {
+    for(size_t round = 0; round < 4;) {
         if(uapi->syscall(SysIpcCall, TEST_ENDPOINT, (uintptr_t)&message) != IpcOk)
             uapi->log(Error, msg_pointer);
-        for(volatile size_t i = 0; i < 1000000; ++i)
+        for(volatile size_t i = 0; i < 100000; ++i)
             asm volatile("pause");
         uapi->syscall(SysYield, 0, 0);
+        if(!user_extended_check((uintptr_t)&message))
+            uapi->log(Error, msg_pointer);
+        if(message.value)
+            ++round;
+    }
+}
+
+static void SECTION(SECT_USER_CODE) user_kernel_smp_wait(uapi_desc_t const* uapi) {
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = 5;
+    message.length = 0;
+    message.value = 0;
+    do {
+        if(uapi->syscall(SysIpcCall, TEST_ENDPOINT, (uintptr_t)&message) != IpcOk)
+            uapi->log(Error, msg_pointer);
+        uapi->syscall(SysYield, 0, 0);
+    } while(!message.value);
+}
+
+static void kernel_smp_thread(uapi_desc_t const* uapi) {
+    thread_t* self = thr_current();
+    spinlock_t lock;
+    spl_init(&lock);
+    if(!intr_state())
+        fatal("boot test: kernel thread started with interrupts disabled\n");
+    spl_lock(&lock);
+    if(intr_state() || spl_try_lock(&lock) || intr_state())
+        fatal("boot test: spinlock did not preserve interrupt disable\n");
+    spl_unlock(&lock);
+    if(!intr_state() || !spl_try_lock(&lock) || intr_state())
+        fatal("boot test: spinlock did not restore interrupt state\n");
+    spl_unlock(&lock);
+    intr_disable();
+    spl_lock(&lock);
+    spl_unlock(&lock);
+    if(intr_state())
+        fatal("boot test: spinlock enabled nested interrupts\n");
+    intr_enable(true);
+    for(size_t i = 0; i < cpu_discovered_count(); ++i) {
+        uint32_t id;
+        if(!cpu_discovered_id(i, &id) || id == kernel_smp_bsp || !cpu_locals(id)->online)
+            continue;
+        uint32_t targets[] = { id, kernel_smp_bsp, id };
+        for(size_t j = 0; j < sizeof(targets) / sizeof(targets[0]); ++j) {
+            self->test_cpu = targets[j];
+            self->test_pinned = true;
+            while(cpu_current_id() != targets[j])
+                uapi->syscall(SysYield, 0, 0);
+        }
+    }
+    self->test_pinned = false;
+    __atomic_store_n(&kernel_smp_done, true, __ATOMIC_RELEASE);
+    info("TACHYON_TEST_KERNEL_MIGRATION\n");
+}
+
+static void SECTION(SECT_USER_CODE) user_tlb_reader(uapi_desc_t const* uapi) {
+    volatile uintptr_t* page = (volatile uintptr_t*)0x400000;
+    if(*page != 0x11)
+        uapi->log(Error, msg_pointer);
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = 6;
+    message.length = 0;
+    message.value = 0;
+    if(uapi->syscall(SysIpcCall, TEST_ENDPOINT, (uintptr_t)&message) != IpcOk)
+        uapi->log(Error, msg_pointer);
+    while(*page == 0x11)
+        asm volatile("pause");
+    if(*page != 0x22)
+        uapi->log(Error, msg_pointer);
+    message.method = 7;
+    if(uapi->syscall(SysIpcCall, TEST_ENDPOINT, (uintptr_t)&message) != IpcOk)
+        uapi->log(Error, msg_pointer);
+}
+
+static void SECTION(SECT_USER_CODE) user_remote_thread(uapi_desc_t const* uapi) {
+    uapi->log(Info, msg_syscall);
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = 8;
+    message.length = 0;
+    message.value = 0;
+    if(uapi->syscall(SysIpcCall, TEST_ENDPOINT, (uintptr_t)&message) != IpcOk)
+        uapi->log(Error, msg_pointer);
+    uintptr_t* heartbeat = (uintptr_t*)0x400000;
+    for(;;)
+        __atomic_add_fetch(heartbeat, 1, __ATOMIC_RELAXED);
+}
+
+static void kernel_remote_thread(uapi_desc_t const* uapi) {
+    uint64_t start = tsc_read();
+    bool acquired;
+    for(;;) {
+        acquired = intr_kernel_begin();
+        uintptr_t* heartbeat = vmem_mgmt_map(remote_page);
+        bool executing = __atomic_load_n(heartbeat, __ATOMIC_RELAXED) != 0;
+        vmem_mgmt_unmap(heartbeat);
+        if(executing && remote_thread->running && remote_thread->running_cpu == kernel_smp_ap)
+            break;
+        intr_kernel_end(&acquired);
+        if(tsc_read() - start > tsc_hz() * 5)
+            fatal("boot test: remote thread did not start\n");
+        uapi->syscall(SysYield, 0, 0);
+    }
+    uintptr_t* heartbeat = vmem_mgmt_map(remote_page);
+    uintptr_t before = __atomic_load_n(heartbeat, __ATOMIC_RELAXED);
+    while(__atomic_load_n(heartbeat, __ATOMIC_RELAXED) == before) {
+        if(tsc_read() - start > tsc_hz() * 5)
+            fatal("boot test: remote thread did not execute\n");
+        asm volatile("pause");
+    }
+    vmem_mgmt_unmap(heartbeat);
+    sched_wait(remote_thread, (uintptr_t)&remote_thread);
+    sched_wake((uintptr_t)&remote_thread);
+    sched_wake((uintptr_t)&remote_thread);
+    if(!remote_thread->running || remote_thread->ready_queued || remote_thread->state != Runnable)
+        fatal("boot test: remote wake duplicated a running thread\n");
+    thr_exit(remote_thread);
+    thr_exit(remote_thread);
+    if(!remote_thread->running || remote_thread->ready_queued || remote_thread->state != Exited)
+        fatal("boot test: remote thread retired before context handoff\n");
+    info("TACHYON_TEST_REMOTE_THREAD\n");
+    intr_kernel_end(&acquired);
+}
+
+static void kernel_tlb_writer(uapi_desc_t const* uapi) {
+    intr_disable();
+    bool acquired = intr_kernel_begin();
+    bool wait = !tlb_reader_ready;
+    if(wait)
+        sched_wait(thr_current(), (uintptr_t)&tlb_reader_ready);
+    intr_kernel_end(&acquired);
+    if(wait) {
+        uapi->syscall(SysSchedule, 0, 0);
+    }
+    intr_enable(true);
+    acquired = intr_kernel_begin();
+    uintptr_t* pd = NULL;
+    uintptr_t* pt = NULL;
+    size_t ipd, ipt;
+    if(vmem_mgmt_split(tlb_process->space, 0x400000, &pd, &pt, &ipd, &ipt, 0, 0) != SplitSuccess ||
+       !pt || (pt[ipt] & VM_ENTRY_FLAG_MASK) != tlb_old_page)
+        fatal("boot test: missing remote TLB mapping\n");
+    pt[ipt] = tlb_new_page | PG_PRESENT | PG_USER | PG_WRITABLE;
+    vmem_mgmt_unmap(pt);
+    vmem_mgmt_unmap(pd);
+    tlb_shootdown();
+    uint64_t start = tsc_read();
+    cpu_locals_t* reader = cpu_locals(kernel_smp_ap);
+    while(!__atomic_load_n(&reader->test_kernel_waiting, __ATOMIC_ACQUIRE)) {
+        if(tsc_read() - start > tsc_hz() * 5)
+            fatal("boot test: remote CPU did not enter kernel wait\n");
+        asm volatile("pause");
+    }
+    tlb_shootdown();
+    pmem_free(tlb_old_page, PAGE_SIZE_4K);
+    intr_kernel_end(&acquired);
+}
+
+static unsigned int parallel_timer_done;
+
+static void kernel_parallel_timer(void) {
+    if(!lapic_is_bsp())
+        fatal("boot test: generic timer ran on an AP\n");
+    __atomic_add_fetch(&parallel_timer_done, 1, __ATOMIC_RELEASE);
+}
+
+static void kernel_parallel_log(char const* record) {
+    if(*record != '[')
+        return;
+    while(*record && *record != ']')
+        ++record;
+    if(strcmp(record, "] info:  TACHYON_TEST_KERNEL_RECORD\n") == 0)
+        __atomic_add_fetch(&parallel_records, 1, __ATOMIC_RELAXED);
+}
+
+static void kernel_parallel_worker(uapi_desc_t const* uapi) {
+    intr_disable();
+    uint32_t cpu = cpu_current_id();
+    if(cpu_locals(cpu)->kernel_locked)
+        fatal("boot test: ordinary kernel computation remains serialized\n");
+    __atomic_add_fetch(&parallel_active, 1, __ATOMIC_ACQ_REL);
+    uint64_t start = tsc_read();
+    while(__atomic_load_n(&parallel_active, __ATOMIC_ACQUIRE) < 2) {
+        if(tsc_read() - start > tsc_hz() * 5)
+            fatal("boot test: ordinary kernel workers did not overlap\n");
+        asm volatile("pause");
+    }
+    intr_enable(true);
+    uint64_t previous = systime();
+    for(size_t round = 0; round < 16; ++round) {
+        size_t length = 8192 + round * 1024;
+        uint8_t* memory = kheap_alloc(length);
+        if(!memory)
+            fatal("boot test: concurrent kernel allocation failed\n");
+        memset(memory, (uint8_t)round, length);
+        uapi->syscall(SysYield, 0, 0);
+        for(size_t i = 0; i < length; ++i)
+            if(memory[i] != (uint8_t)round)
+                fatal("boot test: private kernel allocation corrupted\n");
+        kheap_free(memory);
+        phys_addr_t page = pmem_alloc(PAGE_SIZE_4K, PAGE_SIZE_4K);
+        if(!page)
+            fatal("boot test: concurrent physical allocation failed\n");
+        pmem_free(page, PAGE_SIZE_4K);
+        spc_t space = spc_new();
+        if(!space)
+            fatal("boot test: concurrent address-space creation failed\n");
+        spc_delete(space);
+        if(!ipc_grant(core, IpcEndpointTime) || !ipc_has_access(core, IpcEndpointTime))
+            fatal("boot test: concurrent IPC grant failed\n");
+        uint64_t current = systime();
+        if(current < previous)
+            fatal("boot test: kernel clock moved backward\n");
+        previous = current;
+        info("kernel worker %u round %lu\n", cpu, round);
+        info("TACHYON_TEST_KERNEL_RECORD\n");
+    }
+    if(!tmr_schedule(kernel_parallel_timer, 1000, true))
+        fatal("boot test: concurrent timer registration failed\n");
+    start = tsc_read();
+    while(__atomic_load_n(&parallel_timer_done, __ATOMIC_ACQUIRE) < 2) {
+        if(tsc_read() - start > tsc_hz() * 5)
+            fatal("boot test: AP timer registration did not complete\n");
+        uapi->syscall(SysYield, 0, 0);
+    }
+    if(cpu_current_id() != cpu)
+        fatal("boot test: pinned parallel worker migrated\n");
+    if(__atomic_add_fetch(&parallel_done, 1, __ATOMIC_ACQ_REL) == 2) {
+        if(__atomic_load_n(&parallel_records, __ATOMIC_RELAXED) != 32)
+            fatal("boot test: concurrent log records were interleaved\n");
+        __atomic_store_n(&kernel_smp_done, true, __ATOMIC_RELEASE);
+        info("TACHYON_TEST_KERNEL_PARALLEL\n");
     }
 }
 
@@ -190,15 +502,28 @@ static void SECTION(SECT_USER_CODE) channel_request(ipc_open_t* request) {
 }
 
 static bool SECTION(SECT_USER_CODE) channel_control(uapi_desc_t const* uapi,
-                                                     uapi_word_t method, uapi_word_t* value) {
+                                                     uapi_word_t method, uapi_word_t argument,
+                                                     uapi_word_t* value) {
     ipc_message_t message;
     message.version = IPC_MESSAGE_VERSION;
     message.method = method;
     message.length = 0;
-    message.value = 0;
+    message.value = argument;
     if(uapi->syscall(SysIpcCall, TEST_ENDPOINT, (uintptr_t)&message) != IpcOk)
         return false;
     *value = message.value;
+    return true;
+}
+
+static bool SECTION(SECT_USER_CODE) channel_wait(uapi_desc_t const* uapi,
+                                                 uapi_word_t method, uapi_word_t argument) {
+    uapi_word_t ready = 0;
+    while(!ready) {
+        if(!channel_control(uapi, method, argument, &ready))
+            return false;
+        if(!ready)
+            uapi->syscall(SysYield, 0, 0);
+    }
     return true;
 }
 
@@ -229,7 +554,7 @@ static void SECTION(SECT_USER_CODE) user_channel_creator(uapi_desc_t const* uapi
     if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcWouldBlock)
         goto failed;
     uapi_word_t ready;
-    if(!channel_control(uapi, 3, &ready))
+    if(!channel_control(uapi, 3, 0, &ready))
         goto failed;
     io.flags = 0;
     if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcOk)
@@ -255,13 +580,8 @@ failed:
 }
 
 static void SECTION(SECT_USER_CODE) user_channel_peer(uapi_desc_t const* uapi) {
-    uapi_word_t ready = 0;
-    while(!ready) {
-        if(!channel_control(uapi, 4, &ready))
-            goto failed;
-        if(!ready)
-            uapi->syscall(SysYield, 0, 0);
-    }
+    if(!channel_wait(uapi, 4, 0))
+        goto failed;
     ipc_open_t request;
     channel_request(&request);
     if(uapi->syscall(SysIpcOpen, (uintptr_t)&request, 0) != IpcOk)
@@ -287,6 +607,9 @@ failed:
 }
 
 static void SECTION(SECT_USER_CODE) user_channel_cancelled(uapi_desc_t const* uapi) {
+    /* Force the peer's first open to precede creation. */
+    if(!channel_wait(uapi, 4, 0))
+        goto failed;
     ipc_open_t request;
     channel_request(&request);
     if(uapi->syscall(SysIpcCreate, (uintptr_t)&request, 0) != IpcOk)
@@ -311,11 +634,24 @@ failed:
 static void SECTION(SECT_USER_CODE) user_channel_canceller(uapi_desc_t const* uapi) {
     ipc_open_t request;
     channel_request(&request);
-    if(uapi->syscall(SysIpcOpen, (uintptr_t)&request, 0) != IpcOk)
+    if(uapi->syscall(SysIpcOpen, (uintptr_t)&request, 0) != IpcNotFound)
+        goto failed;
+    uapi_word_t ready;
+    if(!channel_control(uapi, 3, 0, &ready))
+        goto failed;
+    uapi_word_t status;
+    do {
+        status = uapi->syscall(SysIpcOpen, (uintptr_t)&request, 0);
+        if(status == IpcNotFound)
+            uapi->syscall(SysYield, 0, 0);
+    } while(status == IpcNotFound);
+    if(status != IpcOk)
         goto failed;
     ipc_io_t io;
     io.flags = 0;
+    /* Close only after the creator has registered its blocking receive. */
     if(uapi->syscall(SysIpcRecv, request.handle, (uintptr_t)&io) != IpcOk ||
+       !channel_wait(uapi, 9, io.message.value) ||
        uapi->syscall(SysIpcClose, io.message.value, 0) != IpcOk ||
        uapi->syscall(SysIpcClose, request.handle, 0) != IpcOk)
         goto failed;
@@ -448,6 +784,31 @@ static void kernel_fatal(uapi_desc_t const* uapi) {
     fatal("deliberate fatal error\n");
 }
 
+static void kernel_lock_schedule(uapi_desc_t const* uapi) {
+    spinlock_t lock;
+    spl_init(&lock);
+    boottest_start_marker();
+    spl_lock(&lock);
+    uapi->syscall(SysYield, 0, 0);
+    fatal("boot test: scheduled with a spinlock\n");
+}
+
+static void kernel_scope_schedule(uapi_desc_t const* uapi) {
+    boottest_start_marker();
+    INTR_KERNEL_GUARD;
+    uapi->syscall(SysSchedule, 0, 0);
+}
+
+static void kernel_lock_scope(uapi_desc_t const* uapi) {
+    boottest_start_marker();
+    spinlock_t lock;
+    spl_init(&lock);
+    spl_lock(&lock);
+    if(!kheap_alloc(32))
+        fatal("boot test: allocation unexpectedly failed\n");
+    fatal("boot test: inverted lock order was accepted\n");
+}
+
 static void boottest_start_marker(void) {
     info("TACHYON_TEST_FAULT_BEGIN\n");
 }
@@ -458,6 +819,11 @@ static int expected_user_state(void) {
     switch(scenario) {
     case ScenarioBasic:
     case ScenarioSmp:
+    case ScenarioSmpShared:
+    case ScenarioKernelSmp:
+    case ScenarioTlb:
+    case ScenarioKernelParallel:
+    case ScenarioRemoteThread:
     case ScenarioChannel:
     case ScenarioChannelCancel:
     case ScenarioUserBadSyscall:
@@ -481,7 +847,7 @@ static int expected_user_state(void) {
 void boottest_thread_reaped(thread_t const* thread) {
     pid_t pid = thread->parent->id;
     thread_state_t state = thread->state;
-    if(scenario == ScenarioSmp && pid != core->id) {
+    if((scenario == ScenarioSmp || scenario == ScenarioSmpShared) && pid != core->id) {
         for(size_t i = 0; i < smp_processes; ++i) {
             if(smp_pids[i] == pid) {
                 if(state != Exited)
@@ -551,11 +917,32 @@ void boottest_lifecycle(void) {
 }
 
 void boottest_shutdown(void) {
-    if(scenario == ScenarioSmp) {
+    size_t stopped = 0;
+    for(size_t i = 0; i < cpu_discovered_count(); ++i) {
+        uint32_t id;
+        if(cpu_discovered_id(i, &id) && id != cpu_current_id() &&
+           __atomic_load_n(&cpu_locals(id)->stopped, __ATOMIC_ACQUIRE)) {
+            if(__atomic_load_n(&cpu_locals(id)->tlb_ready, __ATOMIC_ACQUIRE))
+                fatal("boot test: stopped AP retains TLB participation\n");
+            ++stopped;
+        }
+    }
+    if(stopped != smp_parked_count())
+        fatal("boot test: AP shutdown incomplete\n");
+    info("TACHYON_TEST_AP_SHUTDOWN\n");
+    if(scenario == ScenarioTlb) {
+        if(!tlb_reader_done)
+            fatal("boot test: remote TLB invalidation incomplete\n");
+        info("TACHYON_TEST_REMOTE_TLB\n");
+    }
+    if(scenario == ScenarioSmp || scenario == ScenarioSmpShared) {
         if(prc_user_count() || smp_reaped != smp_processes ||
-           smp_seen_count != smp_parked_count() || !smp_parallel)
+           smp_seen_count != smp_parked_count() || !smp_parallel ||
+           (smp_shared && !smp_shared_parallel))
             fatal("boot test: AP user execution or cleanup incomplete\n");
         info("TACHYON_TEST_SMP_THREADS\n");
+        if(smp_shared)
+            info("TACHYON_TEST_SHARED_THREADS\n");
         info("TACHYON_TEST_PASS\n");
         outl(0x10, 0xf4);
         for(;;)
@@ -582,6 +969,14 @@ static scenario_t select_scenario(void) {
     static struct { char const* name; scenario_t id; } const names[] = {
         { "basic", ScenarioBasic },
         { "smp", ScenarioSmp },
+        { "smp-shared", ScenarioSmpShared },
+        { "kernel-smp", ScenarioKernelSmp },
+        { "kernel-lock-schedule", ScenarioKernelLockSchedule },
+        { "kernel-lock-scope", ScenarioKernelLockScope },
+        { "tlb", ScenarioTlb },
+        { "kernel-parallel", ScenarioKernelParallel },
+        { "kernel-scope-schedule", ScenarioKernelScopeSchedule },
+        { "remote-thread", ScenarioRemoteThread },
         { "channel", ScenarioChannel },
         { "channel-cancel", ScenarioChannelCancel },
         { "user-null", ScenarioUserNull },
@@ -626,7 +1021,85 @@ void boottest_start(void) {
     }
     scenario = select_scenario();
 
-    if(scenario == ScenarioSmp) {
+    if(scenario == ScenarioKernelSmp || scenario == ScenarioTlb ||
+       scenario == ScenarioKernelParallel || scenario == ScenarioRemoteThread) {
+        kernel_smp_bsp = cpu_current_id();
+        bool found = false;
+        for(size_t i = 0; i < cpu_discovered_count(); ++i) {
+            uint32_t id;
+            if(cpu_discovered_id(i, &id) && id != kernel_smp_bsp && cpu_locals(id)->online) {
+                kernel_smp_ap = id;
+                found = true;
+                break;
+            }
+        }
+        if(!found)
+            fatal("boot test: no AP for kernel migration\n");
+        process_t* process = prc_new(spc_new(), PrioNormal);
+        boottest_grant(process);
+        thread_t* user = process ? thr_create(process,
+            scenario == ScenarioTlb ? user_tlb_reader :
+            scenario == ScenarioRemoteThread ? user_remote_thread : user_kernel_smp_wait,
+            IsolationUser) : NULL;
+        thread_t* worker = thr_create(core,
+            scenario == ScenarioTlb ? kernel_tlb_writer :
+            scenario == ScenarioKernelParallel ? kernel_parallel_worker :
+            scenario == ScenarioRemoteThread ? kernel_remote_thread : kernel_smp_thread,
+            IsolationKernel);
+        if(!user || !worker)
+            fatal("boot test: cannot create kernel migration threads\n");
+        user_pid = process->id;
+        worker->test_pinned = true;
+        worker->test_cpu = scenario == ScenarioTlb ? kernel_smp_bsp : kernel_smp_ap;
+        if(scenario == ScenarioRemoteThread) {
+            remote_thread = user;
+            worker->test_cpu = kernel_smp_bsp;
+            user->test_pinned = true;
+            user->test_cpu = kernel_smp_ap;
+            remote_page = pmem_alloc(PAGE_SIZE_4K, PAGE_SIZE_4K);
+            if(!remote_page)
+                fatal("boot test: cannot allocate remote heartbeat page\n");
+            void* mapped = vmem_mgmt_map(remote_page);
+            memset(mapped, 0, PAGE_SIZE_4K);
+            vmem_mgmt_unmap(mapped);
+            if(!vmem_map(process->space, remote_page, (void*)0x400000, PG_USER | PG_WRITABLE))
+                fatal("boot test: cannot map remote heartbeat page\n");
+        }
+        if(scenario == ScenarioKernelParallel) {
+            if(!log_add_writer(kernel_parallel_log, "parallel-test"))
+                fatal("boot test: cannot register parallel log observer\n");
+            log_set_level("parallel-test", Info);
+            thread_t* other = thr_create(core, kernel_parallel_worker, IsolationKernel);
+            if(!other)
+                fatal("boot test: cannot create second parallel worker\n");
+            other->test_pinned = true;
+            other->test_cpu = kernel_smp_bsp;
+            sched_add(other);
+        }
+        if(scenario == ScenarioTlb) {
+            tlb_process = process;
+            tlb_old_page = pmem_alloc(PAGE_SIZE_4K, PAGE_SIZE_4K);
+            tlb_new_page = pmem_alloc(PAGE_SIZE_4K, PAGE_SIZE_4K);
+            if(!tlb_old_page || !tlb_new_page)
+                fatal("boot test: cannot allocate TLB pages\n");
+            uintptr_t* mapped = vmem_mgmt_map(tlb_old_page);
+            *mapped = 0x11;
+            vmem_mgmt_unmap(mapped);
+            mapped = vmem_mgmt_map(tlb_new_page);
+            *mapped = 0x22;
+            vmem_mgmt_unmap(mapped);
+            if(!vmem_map(process->space, tlb_old_page, (void*)0x400000, PG_USER | PG_WRITABLE))
+                fatal("boot test: cannot map TLB page\n");
+            user->test_pinned = true;
+            user->test_cpu = kernel_smp_ap;
+        }
+        sched_add(user);
+        sched_add(worker);
+        return;
+    }
+
+    if(scenario == ScenarioSmp || scenario == ScenarioSmpShared) {
+        smp_shared = scenario == ScenarioSmpShared;
         size_t count = cpu_discovered_count();
         if(count < 2 || smp_parked_count() != count - 1 ||
            count > (size_t)-1 / (2 * sizeof(*smp_pids)) ||
@@ -639,8 +1112,11 @@ void boottest_start(void) {
         if(!smp_seen || !smp_pids || !smp_process_ptrs)
             fatal("boot test: cannot allocate SMP tracking\n");
         memset(smp_seen, 0, count * sizeof(*smp_seen));
+        process_t* shared = smp_shared ? prc_new(spc_new(), PrioNormal) : NULL;
+        if(smp_shared && !shared)
+            fatal("boot test: cannot create shared process\n");
         for(size_t i = 0; i < smp_processes; ++i) {
-            process_t* process = prc_new(spc_new(), PrioNormal);
+            process_t* process = smp_shared ? shared : prc_new(spc_new(), PrioNormal);
             boottest_grant(process);
             thread_t* thread = process ? thr_create(process, user_smp, IsolationUser) : NULL;
             if(!thread)
@@ -725,6 +1201,14 @@ void boottest_start(void) {
     switch(scenario) {
     case ScenarioBasic:             user_entry = (thread_start_t)user_basic; break;
     case ScenarioSmp:               break;
+    case ScenarioSmpShared:         break;
+    case ScenarioKernelSmp:         break;
+    case ScenarioKernelLockSchedule: kernel_entry = kernel_lock_schedule; break;
+    case ScenarioKernelLockScope:    kernel_entry = kernel_lock_scope; break;
+    case ScenarioTlb:               break;
+    case ScenarioKernelParallel:    break;
+    case ScenarioRemoteThread:      break;
+    case ScenarioKernelScopeSchedule: kernel_entry = kernel_scope_schedule; break;
     case ScenarioChannel:           break;
     case ScenarioChannelCancel:     break;
     case ScenarioUserNull:          user_entry = (thread_start_t)user_null; break;

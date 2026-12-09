@@ -56,6 +56,7 @@ void log_write(log_level_t level, char const* format, ...) {
 }
 
 uint64_t systime() { return 0; }
+void log_record(log_level_t level, char const* prefix, char const* format, ...) {}
 
 void abort(void) {
     printf("abort() called\n");

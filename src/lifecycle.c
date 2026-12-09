@@ -6,6 +6,7 @@
 #include "thread.h"
 #include "intr.h"
 #include "log.h"
+#include "smp.h"
 #ifdef TACHYON_TEST_BOOT
 #include "boottest.h"
 #endif
@@ -29,6 +30,7 @@ static void lifecycle_thread(struct _tag_uapi_desc_t const* uapi) {
 #endif
         intr_disable();
         if(prc_begin_shutdown()) {
+            smp_halt_aps();
             info("no user processes remain; halting kernel\n");
 #ifdef TACHYON_TEST_BOOT
             boottest_shutdown();
@@ -49,6 +51,7 @@ void lifecycle_init(void) {
     if(!thread)
         fatal("cannot create lifecycle thread\n");
     thread->state = Waiting;
+    thread->serialized = true;
     sched_add(thread);
     sched_set_lifecycle(thread);
 }

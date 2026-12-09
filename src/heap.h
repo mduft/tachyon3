@@ -6,6 +6,13 @@
 #include "tachyon.h"
 
 /**
+ * @file
+ * Raw heap operations require caller-owned heap/address-space lifetimes and
+ * serialization of that heap's metadata. Operations that may map pages require
+ * a shared-kernel scope. Use kheap_* for synchronized shared kernel allocation.
+ */
+
+/**
  * This state stores the current virtual memory allocation
  * and mapping state, and some additional information about the
  * amounts of memory allocated.

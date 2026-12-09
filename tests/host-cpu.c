@@ -51,11 +51,13 @@ void dyngdt_set(uint16_t sel, uintptr_t base, uint32_t limit, uint32_t flags,
                 uint8_t dpl, bool large, bool sys) {}
 void tss_init(void) {}
 void lapic_init(void) {}
+void thr_ctx_cpu_init(void) {}
 void smp_start(acpi_read_t read, void* context) {}
 cpuid_t lapic_cpuid(void) { return 3; }
 void* vmem_mgmt_map(phys_addr_t phys) { return NULL; }
 void vmem_mgmt_unmap(void* ptr) {}
 void log_write(log_level_t level, char const* format, ...) {}
+void log_record(log_level_t level, char const* prefix, char const* format, ...) {}
 uint64_t systime(void) { return 0; }
 void abort(void) { exit(2); for(;;); }
 

@@ -24,6 +24,31 @@ static spinlock_t _sched_lock;
 static thread_t* _waiting;
 static thread_t* _terminated;
 static thread_t* _lifecycle;
+static uint32_t _bsp_cpu;
+static thread_t* sched_choose_for(uint32_t cpu);
+
+static bool sched_ipi_handler(interrupt_t* state) {
+    lapic_eoi();
+    sched_schedule();
+    return true;
+}
+
+static void sched_kick_ready(void) {
+    uint32_t current = cpu_current_id();
+    for(size_t i = 0; i < cpu_discovered_count(); ++i) {
+        uint32_t id;
+        if(!cpu_discovered_id(i, &id) || id == current)
+            continue;
+        cpu_locals_t* local = cpu_locals(id);
+        if(!__atomic_load_n(&local->tlb_ready, __ATOMIC_ACQUIRE))
+            continue;
+        thread_t* thread = local->context->thread;
+        thread_t* ready = sched_choose_for(id);
+        if(ready && (!thread || thread->idle || ready->priority > thread->priority) &&
+           !lapic_send_ipi(id, IRQ_RESCHEDULE))
+            fatal("cannot reschedule CPU %u\n", id);
+    }
+}
 
 static bool sched_syscall_handler(interrupt_t* state) {
     switch(sysc_get_call(state)) {
@@ -43,7 +68,9 @@ void sched_init(void) {
         fatal("interrupts may not be enabled in sched_init()\n");
     spl_init(&_sched_lock);
     memset(_sched_queues, 0, sizeof(_sched_queues));
+    _bsp_cpu = cpu_current_id();
     intr_add(SYSC_INTERRUPT, sched_syscall_handler);
+    intr_add(IRQ_RESCHEDULE, sched_ipi_handler);
 }
 
 void sched_start(void) {
@@ -54,7 +81,7 @@ void sched_start(void) {
 }
 
 static void ready_add(thread_t* thread) {
-    if(thread->ready_queued)
+    if(thread->ready_queued || thread->running || thread->reap_queued)
         return;
     ready_queue_t* queue = &_sched_queues[thread->priority];
     thread->ready_next = NULL;
@@ -110,13 +137,16 @@ static void wait_add(thread_t* thread, uintptr_t oid) {
 static bool sched_eligible(thread_t* thread, uint32_t cpu) {
     if(thread->idle)
         return thread->idle_cpu == cpu;
+#ifdef TACHYON_TEST_BOOT
+    if(thread->test_pinned && thread->test_cpu != cpu)
+        return false;
+#endif
     if(thread->isolation == IsolationKernel)
-        return lapic_is_bsp();
-    return !thread->parent->scheduled || thread->parent->scheduled_cpu == cpu;
+        return thread != _lifecycle || cpu == _bsp_cpu;
+    return true;
 }
 
-static thread_t* sched_choose(void) {
-    uint32_t cpu = cpu_current_id();
+static thread_t* sched_choose_for(uint32_t cpu) {
     if(_terminated && _lifecycle && _lifecycle->ready_queued &&
        _lifecycle->state == Runnable && sched_eligible(_lifecycle, cpu))
         return _lifecycle;
@@ -134,14 +164,17 @@ static void unblock(thread_t* thread) {
         return;
     thread->state = Runnable;
     thread->preempt_at = 0;
-    if(thread != thr_current())
+    if(!thread->running)
         ready_add(thread);
 }
 
 static void retire(thread_t* thread) {
+    if(thread->reap_queued)
+        return;
     wait_remove(thread);
     ready_remove(thread);
     thread->reap_next = _terminated;
+    thread->reap_queued = true;
     _terminated = thread;
     if(_lifecycle)
         unblock(_lifecycle);
@@ -151,18 +184,29 @@ void sched_schedule(void) {
     /* The interrupt frame, not this C stack, is the resumption point. */
     if(intr_state())
         fatal("scheduling requires interrupts disabled\n");
-    spl_lock(&_sched_lock);
+    if(thr_ctx_get()->spinlocks)
+        fatal("cannot schedule while holding a spinlock\n");
+    if(thr_ctx_get()->kernel_scopes)
+        fatal("cannot schedule inside a shared-kernel scope\n");
+    cpu_locals_t* local = cpu_locals(cpu_current_id());
+    if(local->tlb_ready && !local->kernel_locked)
+        fatal("scheduling requires kernel handoff ownership\n");
+    spl_lock_noirq(&_sched_lock);
     thread_t* old = thr_current();
     thread_t* terminated_old = NULL;
     if(old && old->state == Runnable && old->preempt_at > systime() &&
        !(_terminated && old != _lifecycle)) {
-        thread_t* next = sched_choose();
+        thread_t* next = sched_choose_for(cpu_current_id());
         if(!next || next->priority <= old->priority)
             goto done;
     }
     if(old) {
-        if(old->parent != core)
-            old->parent->scheduled = false;
+        old->running = false;
+        if(old->parent != core) {
+            if(!old->parent->scheduled)
+                fatal("missing scheduled process ownership\n");
+            --old->parent->scheduled;
+        }
         if(old->state == Yielded)
             old->state = Runnable;
         if(old->state == Runnable)
@@ -175,7 +219,7 @@ void sched_schedule(void) {
     }
 
     for(;;) {
-        thread_t* thread = sched_choose();
+        thread_t* thread = sched_choose_for(cpu_current_id());
         if(!thread)
             fatal("no runnable thread, including idle\n");
         ready_remove(thread);
@@ -190,27 +234,31 @@ void sched_schedule(void) {
         if(!thread->context->ifda_cnt)
             thread->context->ifda_cnt = 1;
         if(thread->parent != core) {
-            thread->parent->scheduled = true;
-            thread->parent->scheduled_cpu = cpu_current_id();
+            ++thread->parent->scheduled;
         }
         thr_switch(thread);
+        thread->running = true;
+        thread->running_cpu = cpu_current_id();
         /* ipc_resume may need the scheduler's wait/wake operations. */
-        spl_unlock(&_sched_lock);
+        spl_unlock_noirq(&_sched_lock);
         bool ready = ipc_resume(thread);
-        spl_lock(&_sched_lock);
+        spl_lock_noirq(&_sched_lock);
         if(!ready) {
+            thread->running = false;
             if(thread->parent != core)
-                thread->parent->scheduled = false;
+                --thread->parent->scheduled;
             continue;
         }
         thread->preempt_at = systime() + SCHED_TIMESLICE_US;
         break;
     }
 done:
-    spl_unlock(&_sched_lock);
+    spl_unlock_noirq(&_sched_lock);
+    sched_kick_ready();
 }
 
 void sched_set_lifecycle(thread_t* thread) {
+    INTR_KERNEL_GUARD;
     intr_disable();
     spl_lock(&_sched_lock);
     _lifecycle = thread;
@@ -234,22 +282,29 @@ void sched_lifecycle_wait(void) {
 }
 
 thread_t* sched_take_terminated(void) {
+    INTR_KERNEL_GUARD;
     intr_disable();
     spl_lock(&_sched_lock);
     thread_t* thread = _terminated;
     if(thread)
         _terminated = thread->reap_next;
+    if(thread) {
+        thread->reap_next = NULL;
+        thread->reap_queued = false;
+    }
     spl_unlock(&_sched_lock);
     intr_enable(true);
     return thread;
 }
 
 void sched_yield(void) {
-    thr_current()->state = Yielded;
+    if(thr_current()->state == Runnable)
+        thr_current()->state = Yielded;
     sched_schedule();
 }
 
 void sched_add(thread_t* thread) {
+    INTR_KERNEL_GUARD;
     intr_disable();
     spl_lock(&_sched_lock);
     if(thread->state == Runnable)
@@ -259,10 +314,12 @@ void sched_add(thread_t* thread) {
     else
         fatal("cannot register a thread in this state\n");
     spl_unlock(&_sched_lock);
+    sched_kick_ready();
     intr_enable(true);
 }
 
 void sched_remove(thread_t* thread) {
+    INTR_KERNEL_GUARD;
     intr_disable();
     spl_lock(&_sched_lock);
     ready_remove(thread);
@@ -274,6 +331,7 @@ void sched_remove(thread_t* thread) {
 void sched_wait(thread_t* thread, uintptr_t oid) {
     if(intr_state())
         fatal("wait registration requires interrupts disabled\n");
+    INTR_KERNEL_GUARD;
     spl_lock(&_sched_lock);
     if(thread->state != Runnable && thread->state != Waiting)
         fatal("cannot wait a terminating thread\n");
@@ -282,6 +340,7 @@ void sched_wait(thread_t* thread, uintptr_t oid) {
 }
 
 void sched_wake(uintptr_t oid) {
+    INTR_KERNEL_GUARD;
     intr_disable();
     spl_lock(&_sched_lock);
     thread_t* thread = _waiting;
@@ -292,18 +351,22 @@ void sched_wake(uintptr_t oid) {
         thread = next;
     }
     spl_unlock(&_sched_lock);
+    sched_kick_ready();
     intr_enable(true);
 }
 
 void sched_unblock(thread_t* thread) {
+    INTR_KERNEL_GUARD;
     intr_disable();
     spl_lock(&_sched_lock);
     unblock(thread);
     spl_unlock(&_sched_lock);
+    sched_kick_ready();
     intr_enable(true);
 }
 
 void sched_cancel_wait(thread_t* thread) {
+    INTR_KERNEL_GUARD;
     intr_disable();
     spl_lock(&_sched_lock);
     wait_remove(thread);
@@ -312,11 +375,14 @@ void sched_cancel_wait(thread_t* thread) {
 }
 
 void sched_terminate(thread_t* thread) {
+    INTR_KERNEL_GUARD;
     intr_disable();
     spl_lock(&_sched_lock);
-    if(thread == thr_current() || (thread->state != Exited && thread->state != Aborting))
+    if(thread->running || thread == thr_current() ||
+       (thread->state != Exited && thread->state != Aborting))
         fatal("cannot retire a running or live thread\n");
     retire(thread);
     spl_unlock(&_sched_lock);
+    sched_kick_ready();
     intr_enable(true);
 }

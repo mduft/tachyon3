@@ -8,6 +8,7 @@
 /**
  * Creates a new address space, also mapping the kernel
  * space to it, so we can immediately switch to it.
+ * Serialized internally; safe to create independent spaces from any CPU.
  *
  * @return a new address space.
  */
@@ -17,6 +18,9 @@ spc_t spc_new();
  * Deletes an address space, freeing all associated
  * management structures, and all physical memory
  * allocated held by it.
+ * Serialized internally. The caller owns the space lifetime and must ensure
+ * no CPU/thread can execute in or switch to it. Completes TLB invalidation
+ * before reclaiming pages; process teardown also checks selected-thread count.
  * 
  * @param target the address space to destroy.
  */

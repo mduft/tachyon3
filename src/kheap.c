@@ -37,6 +37,7 @@ static void kheap_leave(void) {
 }
 
 void* kheap_alloc(size_t bytes) {
+    INTR_KERNEL_GUARD;
     kheap_enter();
     void* result = heap_alloc(&kheap, bytes);
     kheap_leave();
@@ -44,12 +45,14 @@ void* kheap_alloc(size_t bytes) {
 }
 
 void kheap_free(void* mem) {
+    INTR_KERNEL_GUARD;
     kheap_enter();
     heap_free(&kheap, mem);
     kheap_leave();
 }
 
 void* kheap_realloc(void* mem, size_t bytes) {
+    INTR_KERNEL_GUARD;
     kheap_enter();
     void* result = heap_realloc(&kheap, mem, bytes);
     kheap_leave();

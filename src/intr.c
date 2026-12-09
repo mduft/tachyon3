@@ -11,12 +11,13 @@
 #include "mem.h"
 #include "syscall.h"
 #include "cpu.h"
+#include "tlb.h"
 
 /** 
  * the maximum supported interrupt gate. this is fixed
  * in <arch>/idt.S by initializing those gates.
  */
-#define MAX_INTR    60
+#define MAX_INTR    256
 
 /**
  * Describes an entry in the interrupt handler tabel.
@@ -46,19 +47,6 @@ intr_gate_desc_t intr_gate_table[MAX_INTR];
 static unsigned int smp_kernel_lock;
 static bool smp_kernel_enabled;
 
-static void intr_flush_global_tlb(void) {
-    uintptr_t cr4;
-    asm volatile("mov %%cr4, %0" : "=r"(cr4));
-    if(cr4 & (1u << 7)) {
-        uintptr_t without_pge = cr4 & ~(uintptr_t)(1u << 7);
-        asm volatile("mov %0, %%cr4; mov %1, %%cr4"
-                     :: "r"(without_pge), "r"(cr4) : "memory");
-    } else {
-        uintptr_t cr3;
-        asm volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) :: "memory");
-    }
-}
-
 void intr_smp_enable(void) {
     if(intr_state() || smp_kernel_enabled)
         fatal("invalid SMP kernel lock initialization\n");
@@ -74,12 +62,20 @@ void intr_smp_enter(void) {
     cpu_locals_t* local = cpu_locals(cpu_current_id());
     if(local->kernel_locked)
         return;
+#ifdef TACHYON_TEST_BOOT
+    __atomic_store_n(&local->test_kernel_waiting, true, __ATOMIC_RELEASE);
+#endif
     while(__atomic_exchange_n(&smp_kernel_lock, 1, __ATOMIC_ACQUIRE)) {
-        while(__atomic_load_n(&smp_kernel_lock, __ATOMIC_RELAXED))
+        while(__atomic_load_n(&smp_kernel_lock, __ATOMIC_RELAXED)) {
+            tlb_poll();
             asm volatile("pause");
+        }
     }
     local->kernel_locked = true;
-    intr_flush_global_tlb();
+#ifdef TACHYON_TEST_BOOT
+    __atomic_store_n(&local->test_kernel_waiting, false, __ATOMIC_RELEASE);
+#endif
+    tlb_poll();
 }
 
 void intr_smp_leave(void) {
@@ -87,12 +83,42 @@ void intr_smp_leave(void) {
         return;
     cpu_locals_t* local = cpu_locals(cpu_current_id());
     thread_t* current = local->context->thread;
-    if(current && current->isolation == IsolationKernel && !current->idle)
+    if(current && current->serialized)
         return;
+    intr_smp_release();
+}
+
+void intr_smp_release(void) {
+    cpu_locals_t* local = cpu_locals(cpu_current_id());
     if(!local->kernel_locked)
         fatal("SMP kernel lock not owned on interrupt return\n");
     local->kernel_locked = false;
     __atomic_store_n(&smp_kernel_lock, 0, __ATOMIC_RELEASE);
+}
+
+bool intr_kernel_begin(void) {
+    intr_disable();
+    ++thr_ctx_get()->kernel_scopes;
+    if(!__atomic_load_n(&smp_kernel_enabled, __ATOMIC_ACQUIRE))
+        return false;
+    bool acquired = !cpu_locals(cpu_current_id())->kernel_locked;
+    if(acquired && thr_ctx_get()->spinlocks)
+        fatal("shared-kernel scope must precede subsystem locks\n");
+    intr_smp_enter();
+    return acquired;
+}
+
+void intr_kernel_end(bool* acquired) {
+    thr_context_t* context = thr_ctx_get();
+    if(!context->kernel_scopes)
+        fatal("shared-kernel scope completed without entry\n");
+    --context->kernel_scopes;
+    if(*acquired) {
+        if(context->spinlocks || context->kernel_scopes)
+            fatal("shared-kernel scope completed with locks or nested scopes held\n");
+        intr_smp_release();
+    }
+    intr_enable(true);
 }
 
 void intr_init() {
@@ -139,6 +165,7 @@ void intr_dispatch(interrupt_t* state, uint16_t num) {
 }
 
 void intr_add(uint16_t num, intr_handler_t handler) {
+    INTR_KERNEL_GUARD;
     if(num >= MAX_INTR)
         fatal("gate %d not available\n", num);
 
@@ -162,6 +189,7 @@ void intr_add(uint16_t num, intr_handler_t handler) {
 }
 
 void intr_remove(uint16_t num, intr_handler_t handler) {
+    INTR_KERNEL_GUARD;
     if(num >= MAX_INTR)
         fatal("gate %d not available\n", num);
 
@@ -182,6 +210,7 @@ void intr_remove(uint16_t num, intr_handler_t handler) {
 }
 
 void intr_set_mode(uint16_t num, gatemode_t mode) {
+    INTR_KERNEL_GUARD;
     if(num >= MAX_INTR)
         fatal("gate %d not available\n", num);
 
@@ -207,7 +236,7 @@ bool intr_state() {
 
     asm volatile("pushf; popq %0" : "=r"(rflags));
 
-    return (rflags & FL_IF);
+    return (rflags & FL_IF) != 0;
 }
 
 void intr_disable() {

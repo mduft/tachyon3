@@ -160,16 +160,30 @@ segments and out-of-range data. Read-only and user page permissions are set,
 but NX is not yet enabled, so non-executable pages are not enforced. The
 kernel reaps exited or faulted threads from a dedicated lifecycle thread after
 switching away, and frees a user process when its last thread is reaped. Once startup
-is complete and no user processes remain, it disables interrupts and halts
-the BSP; this is not a power-off. A waiting user thread keeps its process
+is complete and no user processes remain, it stops and acknowledges every
+started AP before halting the BSP; this is not a power-off. A waiting user thread keeps its process
 alive. APs have their own idle threads and scheduler timers and can run user
-threads from different processes concurrently. Kernel execution is serialized
-by a coarse global lock; kernel threads run on the BSP, and at most one thread
-of each user process runs at a time. The lock is held until interrupt return
+threads from different processes concurrently. Ordinary kernel threads may
+migrate between CPUs, and user threads of the same process may execute on
+multiple CPUs simultaneously. Ordinary kernel threads execute concurrently by
+default, including while invoking shared services. Logging uses an independent
+destination lock; clock snapshots are coherent without the kernel lock, and
+physical allocation uses its own lock. Memory/page-table, process/thread and
+IPC mutations retain short shared-kernel compatibility scopes rather than
+holding a global lock throughout kernel-thread execution. Callers still own
+object lifetimes and must synchronize their own mutable data. The boot and
+lifecycle workers remain serialized, with lifecycle on the BSP.
+Interrupt dispatch and scheduling retain the lock until interrupt return
 has finished accessing the old context, protecting reaping and address-space
-changes. Kernel mappings are flushed locally on lock acquisition; there is no
-general TLB shootdown mechanism. Shutdown currently halts the BSP rather than
-coordinating an AP shutdown. This is not yet a production isolation or
+changes. Mapping changes issue acknowledged full TLB shootdowns to participating
+CPUs, including global translations. A dedicated IPI and lock-wait polling
+allow acknowledgements without acquiring the kernel lock. Idle CPUs receive
+reschedule IPIs when work is added or unblocked. Selected-thread ownership
+prevents duplicate remote wakeups and defers remote termination until the owning
+CPU switches away. Generic timers may be registered from any CPU, but callbacks
+and hardware reprogramming run on the BSP without disturbing AP scheduler timers.
+x87/MMX/SSE state is eagerly saved and restored per context; AVX/XSAVE and user
+FS/GS-base control are not exposed. This is not yet a production isolation or
 capability implementation.
 
 The BSP discovers enabled processors from the legacy BIOS ACPI RSDP and the
@@ -201,7 +215,7 @@ Do not run it automatically just to execute the checks.
     make test-runner    # exercise the boot runner's pass/failure handling
     make test-boot      # build and run a separate test kernel in headless QEMU
     make test-cpu       # verify CPU discovery, AP startup and late-AP cancellation
-    make test-smp       # exercise user scheduling and IPC on every started AP
+    make test-smp       # migration, shared-process/FPU state, shootdowns, kernel contention, remote exit
     make test-iso       # same boot test through a GRUB ISO
     make test-hello     # normal boot: two app instances, timing and interleaving
     make test-ipc       # channel blocking/closure/cancellation and real bundle exchange

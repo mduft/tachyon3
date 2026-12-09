@@ -20,7 +20,7 @@ typedef void (*log_writer_t)(char const* msg);
  * with just a format string, and without parameters, would result
  * in a compile error.
  */
-#define LOG0(lvl, str, ...) log_write(lvl, "[%ld] ", systime()); log_write(lvl, str __VA_ARGS__, NULL);
+#define LOG0(lvl, str, ...) log_record(lvl, str, __VA_ARGS__);
 
 #define fatal(...)  { LOG0(Fatal,   "fatal: ", __VA_ARGS__); abort(); }
 #define error(...)  { LOG0(Error,   "error: ", __VA_ARGS__); }
@@ -55,6 +55,18 @@ bool log_add_writer(log_writer_t writer, char const* descr);
  * @param ...   the format parameters for the given format string.
  */
 void log_write(log_level_t lvl, char const* fmt, ...);
+
+/**
+ * Format a timestamped record and emit it atomically across log destinations.
+ * Formatting uses caller-private storage; destination access is interrupt-safe
+ * and serialized independently of shared-kernel operations.
+ *
+ * @param lvl log level.
+ * @param prefix severity label.
+ * @param fmt message format.
+ * @param ... message arguments.
+ */
+void log_record(log_level_t lvl, char const* prefix, char const* fmt, ...);
 
 /**
  * Sets the acceptable log level for a specific log writer (destination),

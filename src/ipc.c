@@ -47,10 +47,12 @@ bool ipc_resume(thread_t* thread) {
 }
 
 void ipc_thread_cancel(thread_t* thread) {
+    INTR_KERNEL_GUARD;
     thread->ipc_operation = 0;
 }
 
 void ipc_process_destroy(process_t* process) {
+    INTR_KERNEL_GUARD;
     intr_disable();
     ipc_channel_process_destroy(process);
     ipc_service_process_destroy(process);

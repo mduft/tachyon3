@@ -208,6 +208,43 @@ test-smp: all-kernel
 			"$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
 			TACHYON_TEST_SMP_THREADS; \
 	done
+	@BOOT_EXPECT_STATUS=35 BOOT_ALLOW_ERRORS=1 BOOT_APPEND="-boottest=kernel-lock-schedule" \
+		bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" \
+		"$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" TACHYON_TEST_FAULT_BEGIN \
+		"fatal: cannot schedule while holding a spinlock"
+	@BOOT_EXPECT_STATUS=35 BOOT_ALLOW_ERRORS=1 BOOT_APPEND="-boottest=kernel-lock-scope" \
+		bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" \
+		"$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" TACHYON_TEST_FAULT_BEGIN \
+		"fatal: shared-kernel scope must precede subsystem locks"
+	@BOOT_EXPECT_STATUS=35 BOOT_ALLOW_ERRORS=1 BOOT_APPEND="-boottest=kernel-scope-schedule" \
+		bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" \
+		"$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" TACHYON_TEST_FAULT_BEGIN \
+		"fatal: cannot schedule inside a shared-kernel scope"
+	@set -e; for smp in 2 4; do \
+		BOOT_SMP=$$smp BOOT_APPEND="-boottest=kernel-smp" bash "$(SOURCEDIR)/tests/boot.sh" \
+			"$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+			TACHYON_TEST_KERNEL_MIGRATION TACHYON_TEST_REAPED; \
+	done
+	@set -e; for smp in 2 4; do \
+		BOOT_SMP=$$smp BOOT_APPEND="-boottest=tlb" bash "$(SOURCEDIR)/tests/boot.sh" \
+			"$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+			TACHYON_TEST_REMOTE_TLB TACHYON_TEST_REAPED; \
+	done
+	@set -e; for smp in 2 4; do \
+		BOOT_SMP=$$smp BOOT_APPEND="-boottest=smp-shared" bash "$(SOURCEDIR)/tests/boot.sh" \
+			"$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+			TACHYON_TEST_SHARED_THREADS TACHYON_TEST_SMP_THREADS; \
+	done
+	@set -e; for smp in 2 4; do \
+		BOOT_SMP=$$smp BOOT_APPEND="-boottest=kernel-parallel" bash "$(SOURCEDIR)/tests/boot.sh" \
+			"$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+			TACHYON_TEST_KERNEL_PARALLEL TACHYON_TEST_REAPED; \
+	done
+	@set -e; for smp in 2 4; do \
+		BOOT_SMP=$$smp BOOT_APPEND="-boottest=remote-thread" bash "$(SOURCEDIR)/tests/boot.sh" \
+			"$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+			TACHYON_TEST_REMOTE_THREAD TACHYON_TEST_REAPED TACHYON_TEST_AP_SHUTDOWN; \
+	done
 
 # the real deployment path: GRUB2 rescue ISO, multiboot kernel.
 test-iso: all-kernel
@@ -256,6 +293,21 @@ test-boot-o2: all-kernel
 	@BOOT_SMP=4 BOOT_APPEND="-boottest=smp" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
 		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
 		TACHYON_TEST_SMP_THREADS
+	@BOOT_SMP=4 BOOT_APPEND="-boottest=kernel-smp" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_KERNEL_MIGRATION TACHYON_TEST_REAPED
+	@BOOT_SMP=4 BOOT_APPEND="-boottest=tlb" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_REMOTE_TLB TACHYON_TEST_REAPED
+	@BOOT_SMP=4 BOOT_APPEND="-boottest=smp-shared" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_SHARED_THREADS TACHYON_TEST_SMP_THREADS
+	@BOOT_SMP=4 BOOT_APPEND="-boottest=kernel-parallel" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_KERNEL_PARALLEL TACHYON_TEST_REAPED
+	@BOOT_SMP=4 BOOT_APPEND="-boottest=remote-thread" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_REMOTE_THREAD TACHYON_TEST_REAPED TACHYON_TEST_AP_SHUTDOWN
 
 # deliberate faults (see src/boottest.c): user mode misbehavior must only kill the offending thread,
 # kernel mode faults must abort the guest with a backtrace. one kernel, scenario selected via cmdline.

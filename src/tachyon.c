@@ -95,6 +95,8 @@ static struct {
 } locals;
 
 void boot() {
+    /* Preserve the bootstrap's interrupt-disabled state across nested helpers. */
+    intr_disable();
     /* initialize interrupt dispatcher tables as early as possible. */
     intr_init();
 
@@ -149,6 +151,8 @@ void boot() {
      * never return here. */
     locals.init = thr_create(core, NULL, IsolationKernel);
     locals.init->state = Runnable;
+    locals.init->serialized = true;
+    locals.init->context->ifda_cnt = thr_ctx_get()->ifda_cnt;
     thr_switch(locals.init);
 
     /* need to set up a save stack for the kernel level. */

@@ -52,26 +52,29 @@ static bool _rtc_24;
 static uint32_t _increment;
 static uint64_t _tsc_at_tick = 0;
 static uint64_t _tsc_hz = 0;
+static unsigned int clock_sequence;
 
 static rtc_calibrate_cb_t _calibrate = NULL;
 
-static uint64_t rtc_systime_at(uint64_t current) {
+static uint64_t rtc_interpolate(uint64_t current, uint64_t base, uint64_t tick, uint64_t hz) {
     uint64_t tsc_us = 0;
-    if(_tsc_hz && current > _tsc_at_tick) {
-        uint64_t ticks = current - _tsc_at_tick;
-        tsc_us = (ticks / _tsc_hz) * 1000000 +
-                 ((ticks % _tsc_hz) * 1000000) / _tsc_hz;
+    if(hz && current > tick) {
+        uint64_t ticks = current - tick;
+        tsc_us = (ticks / hz) * 1000000 +
+                 ((ticks % hz) * 1000000) / hz;
     }
-    return _systime + tsc_us;
+    return base + tsc_us;
 }
 
 static bool rtc_tick_handler(interrupt_t* state) {
     intr_disable();
     uint64_t current = tsc_read();
     uint64_t next = _systime + _increment;
-    uint64_t elapsed = rtc_systime_at(current);
-    _systime = elapsed > next ? elapsed : next;
-    _tsc_at_tick = current;
+    uint64_t elapsed = rtc_interpolate(current, _systime, _tsc_at_tick, _tsc_hz);
+    __atomic_add_fetch(&clock_sequence, 1, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&_systime, elapsed > next ? elapsed : next, __ATOMIC_RELAXED);
+    __atomic_store_n(&_tsc_at_tick, current, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&clock_sequence, 1, __ATOMIC_RELEASE);
 
     if(_calibrate) {
         if(!_calibrate(_systime, _increment))
@@ -108,7 +111,7 @@ static void rtc_init() {
     ioapic_enable(8, lapic_cpuid());
 
     tsc_init();
-    _tsc_hz = tsc_hz();
+    __atomic_store_n(&_tsc_hz, tsc_hz(), __ATOMIC_RELEASE);
 }
 
 static systime_desc_t const* rtc_ext() {
@@ -124,7 +127,20 @@ static systime_desc_t const* rtc_ext() {
 INSTALL_EXTENSION(EXTP_SYSTIME, rtc_ext, "realtime clock");
 
 uint64_t rtc_systime() {
-    return rtc_systime_at(tsc_read());
+    for(;;) {
+        unsigned int sequence = __atomic_load_n(&clock_sequence, __ATOMIC_ACQUIRE);
+        if(sequence & 1) {
+            asm volatile("pause");
+            continue;
+        }
+        uint64_t base = __atomic_load_n(&_systime, __ATOMIC_RELAXED);
+        uint64_t tick = __atomic_load_n(&_tsc_at_tick, __ATOMIC_RELAXED);
+        uint64_t hz = __atomic_load_n(&_tsc_hz, __ATOMIC_ACQUIRE);
+        uint64_t current = tsc_read();
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if(sequence == __atomic_load_n(&clock_sequence, __ATOMIC_RELAXED))
+            return rtc_interpolate(current, base, tick, hz);
+    }
 }
 
 uint8_t rtc_set_rate(uint8_t rate) {

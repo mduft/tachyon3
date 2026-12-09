@@ -15,6 +15,7 @@
 #include "dyngdt.h"
 #include "gdt.h"
 #include "tss.h"
+#include "tlb.h"
 #ifdef TACHYON_TEST_BOOT
 #include "cmd.h"
 #include "string.h"
@@ -97,6 +98,7 @@ static void smp_ap_entry(smp_ap_t* ap) {
     if(lapic_cpuid() == ap->id) {
         dyngdt_activate(ap->gdt);
         x86_64_idt_load();
+        thr_ctx_cpu_init();
         lapic_init_local();
 #ifdef TACHYON_TEST_BOOT
         if(ap->test_timeout)
@@ -114,6 +116,7 @@ static void smp_ap_entry(smp_ap_t* ap) {
         asm volatile("pause" ::: "memory");
     if(!lapic_timer_start_ap())
         fatal("cannot start AP scheduler timer\n");
+    tlb_enable_cpu();
     asm volatile("sti");
     for(;;)
         asm volatile("hlt");
@@ -291,6 +294,47 @@ void smp_schedule_aps(void) {
     if(!parked_count)
         return;
     intr_smp_enable();
+    tlb_enable_cpu();
     for(smp_ap_t* ap = started_aps; ap; ap = ap->next)
         __atomic_store_n(&ap->state, ApSchedule, __ATOMIC_RELEASE);
+}
+
+static bool smp_stop_handler(interrupt_t* state) {
+    cpu_locals_t* local = cpu_locals(cpu_current_id());
+    lapic_eoi();
+    if(!__atomic_load_n(&local->stop_requested, __ATOMIC_ACQUIRE))
+        fatal("CPU stop interrupt without shutdown request\n");
+    __atomic_store_n(&local->tlb_ready, false, __ATOMIC_RELEASE);
+    intr_smp_release();
+    __atomic_store_n(&local->stopped, true, __ATOMIC_RELEASE);
+    for(;;)
+        asm volatile("cli; hlt" ::: "memory");
+}
+
+void smp_halt_aps(void) {
+    if(!parked_count)
+        return;
+    if(intr_state() || !lapic_is_bsp() || thr_ctx_get()->spinlocks ||
+       thr_ctx_get()->kernel_scopes)
+        fatal("invalid CPU shutdown context\n");
+    intr_add(IRQ_CPU_STOP, smp_stop_handler);
+    intr_smp_release();
+    for(smp_ap_t* ap = started_aps; ap; ap = ap->next) {
+        cpu_locals_t* local = cpu_locals(ap->id);
+        __atomic_store_n(&local->stop_requested, true, __ATOMIC_RELEASE);
+        if(!lapic_send_ipi(ap->id, IRQ_CPU_STOP))
+            fatal("cannot stop AP %u\n", ap->id);
+    }
+    uint64_t start = tsc_read();
+    for(smp_ap_t* ap = started_aps; ap; ap = ap->next) {
+        cpu_locals_t* local = cpu_locals(ap->id);
+        while(!__atomic_load_n(&local->stopped, __ATOMIC_ACQUIRE)) {
+            tlb_poll();
+            if(tsc_read() - start > tsc_hz() * 5)
+                fatal("AP %u did not stop\n", ap->id);
+            asm volatile("pause");
+        }
+    }
+    intr_smp_enter();
+    info("APs stopped: %lu\n", parked_count);
 }

@@ -33,10 +33,16 @@ void tmr_init();
 
 /**
  * Schedule a timer callback to be called once or periodically.
+ * Safe from any CPU after tmr_init(). Queue insertion is serialized; AP
+ * registration notifies the BSP without changing the AP's scheduling timer.
+ * Callbacks run on the BSP in interrupt context, with interrupts disabled and
+ * kernel handoff ownership. They must not block; registration never invokes
+ * callbacks inline. Callback and referenced state must outlive expiration.
  *
  * @param callback  the function which will be called when the timeout expires.
- * @param ns        timeout in nanoseconds.
+ * @param us        timeout in microseconds.
  * @param oneshot   whether oneshot is requested, or periodic.
+ * @return          true if queued, false for a missing callback or allocation failure.
  */
 bool tmr_schedule(tmr_cb_t callback, uint64_t us, bool oneshot);
 

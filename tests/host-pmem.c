@@ -75,6 +75,7 @@ phys_addr_t vmem_resolve(spc_t spc, void* virt) {
 }
 
 void log_write(log_level_t level, char const* format, ...) {}
+void log_record(log_level_t level, char const* prefix, char const* format, ...) {}
 
 void abort(void) {
     printf("abort() called\n");

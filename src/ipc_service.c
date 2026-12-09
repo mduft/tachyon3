@@ -8,11 +8,13 @@
 #include "log.h"
 #include "extp.h"
 #include "kheap.h"
+#include "intr.h"
 
 static ipc_service_t* services;
 static size_t service_count;
 
 bool ipc_grant(process_t* process, unsigned int endpoint) {
+    INTR_KERNEL_GUARD;
     if(!process || endpoint >= service_count || !services[endpoint])
         return false;
     if(endpoint >= process->ipc_endpoint_count) {
@@ -29,6 +31,7 @@ bool ipc_grant(process_t* process, unsigned int endpoint) {
 }
 
 bool ipc_has_access(process_t const* process, uintptr_t endpoint) {
+    INTR_KERNEL_GUARD;
     return process && endpoint < process->ipc_endpoint_count && process->ipc_endpoints[endpoint];
 }
 

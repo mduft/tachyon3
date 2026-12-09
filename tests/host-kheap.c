@@ -14,6 +14,15 @@ static spinlock_t* active_lock;
 static bool guarded;
 static char block;
 
+bool intr_kernel_begin(void) {
+    intr_disable();
+    return false;
+}
+
+void intr_kernel_end(bool* acquired) {
+    intr_enable(true);
+}
+
 void intr_disable(void) {
     ++interrupt_depth;
 }
@@ -64,6 +73,7 @@ void* heap_realloc(heap_t* heap, void* mem, size_t bytes) {
 }
 
 void log_write(log_level_t level, char const* format, ...) {}
+void log_record(log_level_t level, char const* prefix, char const* format, ...) {}
 uint64_t systime(void) { return 0; }
 void abort(void) { exit(2); for(;;); }
 

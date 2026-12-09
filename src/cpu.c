@@ -47,6 +47,7 @@ static cpu_locals_t _dummy_bsplocals = { .context = &_dummy_context };
 static void cpu_init(void) {
     if(intr_state())
         fatal("interrupts shall not be enabled in cpu_init!\n");
+    thr_ctx_cpu_init();
 
     dyngdt_init_and_lock();
 

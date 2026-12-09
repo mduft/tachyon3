@@ -33,6 +33,10 @@ void log_write(log_level_t level, char const* format, ...) {
     abort();
 }
 
+void log_record(log_level_t level, char const* prefix, char const* format, ...) {
+    log_write(level, format);
+}
+
 #define CHECK(condition) \
     do { \
         if(!(condition)) { \
@@ -52,6 +56,13 @@ static int test_list() {
     CHECK(list_begin(list)->data == &a);
     CHECK(list_begin(list)->next->data == &b);
     CHECK(list->tail->data == &c);
+    list_insert(list, NULL, &c);
+    CHECK(list_size(list) == 4);
+    CHECK(list_begin(list)->data == &c);
+    CHECK(list_begin(list)->next->data == &a);
+    CHECK(list->tail->data == &c);
+    list_remove(list, &c);
+    CHECK(list_size(list) == 3 && list_begin(list)->data == &a);
     list_remove(list, &a);
     list_remove(list, &c);
     CHECK(list_size(list) == 1 && list_begin(list)->data == &b);

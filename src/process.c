@@ -66,6 +66,7 @@ bool prc_wait_others(void) {
 }
 
 process_t* prc_new(spc_t space, priority_t priority) {
+    INTR_KERNEL_GUARD;
     if(!prc_reserve()) {
         error("cannot create process during shutdown\n");
         return NULL;
@@ -158,9 +159,10 @@ fail:
 }
 
 process_t* prc_destroy(process_t* prc) {
+    INTR_KERNEL_GUARD;
     if(!prc)
         return NULL;
-    if(prc == core || prc->space == spc_current())
+    if(prc == core || prc->space == spc_current() || prc->scheduled)
         fatal("cannot destroy active or kernel process\n");
 
     spl_lock(&prc->lock);
@@ -185,6 +187,7 @@ process_t* prc_destroy(process_t* prc) {
 }
 
 tid_t prc_next_tid(process_t* prc) {
+    INTR_KERNEL_GUARD;
     spl_lock(&prc->lock);
     tid_t ret = prc->ctid++;
     spl_unlock(&prc->lock);
@@ -193,12 +196,14 @@ tid_t prc_next_tid(process_t* prc) {
 }
 
 void prc_add_thread(process_t* prc, thread_t* thr) {
+    INTR_KERNEL_GUARD;
     spl_lock(&prc->lock);
     list_add(prc->threads, thr);
     spl_unlock(&prc->lock);
 }
 
 void prc_remove_thread(process_t* prc, thread_t* thr) {
+    INTR_KERNEL_GUARD;
     spl_lock(&prc->lock);
     list_remove(prc->threads, thr);
     spl_unlock(&prc->lock);

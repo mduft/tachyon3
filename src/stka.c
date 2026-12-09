@@ -8,6 +8,7 @@
 #include "vmem.h"
 #include "vmem_mgmt.h"
 #include "mem.h"
+#include "intr.h"
 
 /** initial size of new stacks */
 #define STK_INITSIZE    (STK_PAGESIZE * 2)
@@ -19,6 +20,7 @@
 #define STK_GUARDSIZE   (STK_PAGESIZE * 256)
 
 stack_allocator_t* stka_new(stack_allocator_desc_t* desc) {
+    INTR_KERNEL_GUARD;
     stack_allocator_t* allocator = kheap_alloc(sizeof(stack_allocator_t));
     if(!allocator)
         return NULL;
@@ -39,6 +41,7 @@ stack_allocator_t* stka_new(stack_allocator_desc_t* desc) {
 }
 
 stack_allocator_t* stka_delete(stack_allocator_t* allocator) {
+    INTR_KERNEL_GUARD;
     spl_lock(&allocator->lock);
 
     if(allocator->stacks) {
@@ -106,6 +109,7 @@ fail:
 }
 
 stack_t* stka_alloc(stack_allocator_t* allocator) {
+    INTR_KERNEL_GUARD;
     spl_lock(&allocator->lock);
 
     // ATTENTION: since we're allocating stacks: this all works
@@ -147,6 +151,7 @@ stack_t* stka_alloc(stack_allocator_t* allocator) {
 }
 
 void stka_free(stack_allocator_t* allocator, stack_t* stack) {
+    INTR_KERNEL_GUARD;
     for(uintptr_t m = stack->mapped; m < stack->top; m += STK_PAGESIZE) {
         if(allocator->desc.global && !vmem_mgmt_remove_global_mapping((void*)m))
             fatal("cannot remove global stack mapping\n");
@@ -164,6 +169,7 @@ void stka_free(stack_allocator_t* allocator, stack_t* stack) {
 }
 
 bool stka_pgflt(stack_allocator_t* allocator, stack_t* stack, uintptr_t fault) {
+    INTR_KERNEL_GUARD;
     if(fault <= stack->guard || fault >= stack->top)
         return false;
 

@@ -61,6 +61,9 @@ typedef struct _tag_thr_context_t {
     cpu_state_t state;
 
     uint8_t ifda_cnt;
+    size_t spinlocks; /**< Ordinary spinlocks held by this context. */
+    size_t kernel_scopes; /**< Shared-kernel scopes; scheduling is forbidden while nonzero. */
+    uint8_t extended[512 + 15]; /**< x87/MMX/SSE state with room for 16-byte alignment. */
 
     spinlock_t lock;
     struct _tag_thread_t* thread;
@@ -82,6 +85,7 @@ typedef struct _tag_thread_t {
     uint8_t syscall;                    /**< indicates whether the thread is in a syscall */
     uint64_t preempt_at;                /**< absolute point in system time to interrupt thread at latest */
     struct _tag_thread_t* reap_next;    /**< deferred cleanup queue linkage */
+    bool reap_queued;                  /**< Prevents duplicate deferred retirement requests. */
     struct _tag_thread_t* ready_next;   /**< next entry in the intrusive ready queue. */
     struct _tag_thread_t* ready_prev;   /**< previous entry in the intrusive ready queue. */
     bool ready_queued;                 /**< whether the thread is in a ready queue. */
@@ -90,6 +94,13 @@ typedef struct _tag_thread_t {
     bool wait_queued;                  /**< whether the thread is in the wait list. */
     bool idle;                         /**< CPU-bound idle thread, not ordinary work. */
     uint32_t idle_cpu;                 /**< APIC ID served by an idle thread. */
+    bool serialized;                  /**< Internal boot/lifecycle worker retains kernel ownership. */
+    bool running;                     /**< Selected on a CPU; protected by the kernel handoff lock. */
+    uint32_t running_cpu;              /**< Owning APIC ID while running. */
+#ifdef TACHYON_TEST_BOOT
+    bool test_pinned;                  /**< Test-only scheduler affinity override. */
+    uint32_t test_cpu;                 /**< Target APIC ID when test_pinned. */
+#endif
     syscall_t ipc_operation;           /**< pending IPC syscall, or zero when none. */
     uintptr_t ipc_handle;              /**< endpoint or channel handle for pending IPC. */
     uintptr_t ipc_buffer;              /**< saved user buffer address; revalidated on resume. */
@@ -111,6 +122,8 @@ void thr_init();
 
 /**
  * Creates a new thread within the given process.
+ * Serialized internally and callable from any CPU. The caller owns the parent
+ * lifetime. A returned thread is not yet queued; register it with sched_add().
  *
  * @param process   the parent process for the thread.
  * @param entry     the entrypoint for the thread.
@@ -124,6 +137,7 @@ thread_t* thr_create(struct _tag_process_t* process, thread_start_t entry, threa
  * and removes it from the parent's process.
  *
  * @param thread    the thread to destroy
+ * @pre The caller owns the thread lifetime; it is neither running nor queued.
  * @return          always NULL
  */
 thread_t* thr_delete(thread_t* thread);
@@ -148,12 +162,16 @@ thread_t* thr_current();
  * scheduling round.
  *
  * @param thread    the thread to abort forcefully.
+ * @pre For self-abort, a saved interrupt frame and kernel handoff ownership are
+ * required. Remote targets must remain alive until return; only their owning
+ * CPU can retire a running context.
  */
 void thr_abort(thread_t* thread);
 
 /**
- * Returns the threads current context.
- * @attention implemented in context.S
+ * Return the current thread context without a migration race. The lookup masks
+ * interrupts briefly and restores their prior state. The returned pointer
+ * belongs to this thread, but does not pin its CPU.
  */
 thr_context_t* thr_ctx_get();
 
@@ -164,7 +182,31 @@ thr_context_t* thr_ctx_get();
 void thr_ctx_set(thr_context_t* ctx);
 
 /**
- * Sets the state of the given thread to (normal) exited
+ * Initialize an x86_64 CPU for eager x87/MMX/SSE context preservation.
+ * Call on each CPU before scheduling, with interrupts disabled. AVX/XSAVE
+ * and user FS/GS-base manipulation remain disabled.
+ */
+void thr_ctx_cpu_init(void);
+
+/**
+ * Initialize a new, zeroed thread context's extended state to architectural
+ * defaults, without changing the current CPU registers.
+ *
+ * @param ctx caller-owned context, not yet schedulable.
+ */
+void thr_ctx_init_extended(thr_context_t* ctx);
+
+/** Save current extended registers on interrupt entry before context selection. */
+void thr_ctx_save_extended(void);
+
+/** Restore selected extended registers before releasing interrupt handoff ownership. */
+void thr_ctx_restore_extended(void);
+
+/**
+ * Request normal termination. Remote running threads are kicked and retired
+ * only by their owning CPU. The caller must keep the target alive until return.
+ * For the current thread, call through SysThrExit with a saved interrupt frame;
+ * direct self-exit requires disabled interrupts and kernel handoff ownership.
  */
 void thr_exit(thread_t* thread);
 

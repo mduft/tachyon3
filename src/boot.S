@@ -45,6 +45,7 @@ bootstrap_x86_64_mbhdr:
     .long bootstrap_x86_64          # entry point address
 
 bootstrap_x86_64:
+    cli
     # first, let's start witch setting up a stack in lower half.
     mov $bootstrap_x86_64_stack_top, %esp
 

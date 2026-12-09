@@ -25,7 +25,7 @@ SECTION_BOOT_DATA
 
 .align 0x10
 x86_64_idt:
-    .fill 120, 0x8, 0x0 # 60 entries a 0x10 bytes, thus 120 times 0x8 bytes room
+    .fill 512, 0x8, 0x0 # 256 architectural interrupt entries
 
 x86_64_idt_ptr:
     .word . - x86_64_idt - 1
@@ -49,12 +49,41 @@ x86_64_idt_load:
     lidt (x86_64_idt_ptr)
     ret
 
+_x86_64_isr240:
+    cld
+    push %rax
+    push %rcx
+    push %rdx
+    push %rdi
+    push %rsi
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    push %rbp
+    mov %rsp, %rbp
+    and $-16, %rsp
+    call tlb_interrupt
+    mov %rbp, %rsp
+    pop %rbp
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rsi
+    pop %rdi
+    pop %rdx
+    pop %rcx
+    pop %rax
+    iretq
+
 .macro x86_64_isr num, has_err, res=0
 .type _x86_64_isr\num, @function
 .size _x86_64_isr\num, ._x86_64_isr_end\num - _x86_64_isr\num
 _x86_64_isr\num:
     cli                 # do it now, set the count later (below)
                         # otherwise we would have to save register here!
+    cld
     
     .if !\has_err
     push $0x0
@@ -87,6 +116,7 @@ _x86_64_isr\num:
     push %r9
     push %r10
     push %r11
+    call thr_ctx_save_extended
     call intr_disable    # fake disabling (adjusts d/a count).
     call intr_smp_enter
     call thr_ctx_get     # retrieve the current context.
@@ -139,6 +169,7 @@ _x86_64_isr\num:
     push %r9
     push %r10
     push %r11
+    call thr_ctx_restore_extended
     call intr_smp_leave
     pop %r11
     pop %r10
@@ -223,6 +254,9 @@ x86_64_isr     56,  0
 x86_64_isr     57,  0
 x86_64_isr     58,  0
 x86_64_isr     59,  0
+x86_64_isr     241, 0
+x86_64_isr     242, 0
+x86_64_isr     243, 0
 
 # .----------------------------------------.
 # | Functions to init and fill the idt     |
@@ -311,6 +345,10 @@ x86_64_idt_init:
     set_int_gate 57
     set_int_gate 58
     set_int_gate 59
+    set_int_gate 240
+    set_int_gate 241
+    set_int_gate 242
+    set_int_gate 243
 
     lidt (x86_64_idt_ptr)
 

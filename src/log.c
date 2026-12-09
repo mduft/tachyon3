@@ -31,6 +31,7 @@ typedef struct {
  * Holds the registered log destinations.
  */
 static log_destination_t destinations[MAX_LOG_DESTINATIONS];
+static spinlock_t destination_lock;
 
 /**
  * This function is used to format an unsigned number with the
@@ -215,25 +216,30 @@ static void log_format_message(char* buf, size_t len, char const* fmt, va_list a
 }
 
 bool log_add_writer(log_writer_t writer, char const* descr) {
+    spl_lock(&destination_lock);
     for(register size_t idx = 0; idx < MAX_LOG_DESTINATIONS; ++idx) {
         if(!destinations[idx].writer) {
             destinations[idx].writer = writer;
             destinations[idx].level  = LOG_DEFAULT_LEVEL;
             destinations[idx].name   = descr;
+            spl_unlock(&destination_lock);
             return true;
         }
     }
 
+    spl_unlock(&destination_lock);
     return false;
 }
 
 void log_set_level(char const* dest, log_level_t lvl) {
+    spl_lock(&destination_lock);
     for(register size_t idx = 0; idx < MAX_LOG_DESTINATIONS; ++idx) {
         if((destinations[idx].writer) &&
                 (!dest || strcmp(dest, destinations[idx].name) == 0)) {
             destinations[idx].level = lvl;
         }
     }
+    spl_unlock(&destination_lock);
 }
 
 void log_write(log_level_t lvl, char const* fmt, ...) {
@@ -244,7 +250,7 @@ void log_write(log_level_t lvl, char const* fmt, ...) {
     log_format_message(buf, sizeof(buf) - 1, fmt, lst);
     va_end(lst);
 
-    intr_disable();
+    spl_lock(&destination_lock);
 
     for(register size_t idx = 0; idx < MAX_LOG_DESTINATIONS; ++idx) {
         if(destinations[idx].writer && destinations[idx].level >= lvl) {
@@ -252,6 +258,17 @@ void log_write(log_level_t lvl, char const* fmt, ...) {
         }
     }
 
+    spl_unlock(&destination_lock);
+}
+
+void log_record(log_level_t lvl, char const* prefix, char const* fmt, ...) {
+    char buf[MAX_LOG_WRITE_BUFFER];
+    va_list args;
+    va_start(args, fmt);
+    log_format_message(buf, sizeof(buf) - 1, fmt, args);
+    va_end(args);
+    intr_disable();
+    log_write(lvl, "[%ld] %s%s", systime(), prefix, buf);
     intr_enable(true);
 }
 

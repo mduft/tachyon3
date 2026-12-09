@@ -46,6 +46,14 @@ typedef struct {
     struct _tag_thr_context_t* context; /**< Current execution context on this CPU. */
     bool online;                         /**< Whether the CPU has completed startup. */
     bool kernel_locked;                  /**< Whether this CPU owns the SMP kernel lock. */
+    bool tlb_ready;                     /**< CPU participates in shootdowns after startup. */
+    bool stop_requested;               /**< Terminal shutdown request, published by the BSP. */
+    bool stopped;                      /**< AP acknowledged terminal shutdown after releasing locks. */
+    uint64_t tlb_request;               /**< Requested full-flush generation, atomic. */
+    uint64_t tlb_ack;                   /**< Completed full-flush generation, atomic. */
+#ifdef TACHYON_TEST_BOOT
+    bool test_kernel_waiting;           /**< Test observes a CPU at serialized kernel entry. */
+#endif
 } cpu_locals_t;
 
 #define CPUID_0H                    0x00

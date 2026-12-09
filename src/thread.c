@@ -2,6 +2,7 @@
  * This file is part of the 'tachyon' operating system. */
 
 #include "thread.h"
+#include "lapic.h"
 #include "cpu.h"
 #include "gdt.h"
 #include "reg.h"
@@ -40,6 +41,7 @@ void thr_init() {
 }
 
 thread_t* thr_create(process_t* parent, thread_start_t entry, thread_isolation_t isolation) {
+    INTR_KERNEL_GUARD;
     thread_t* thr = kheap_alloc(sizeof(thread_t));
 
     if(!thr)
@@ -57,6 +59,7 @@ thread_t* thr_create(process_t* parent, thread_start_t entry, thread_isolation_t
     thr->priority = parent->priority;
 
     memset(thr->context, 0, sizeof(thr_context_t));
+    thr_ctx_init_extended(thr->context);
 
     // TODO: error checking
 
@@ -89,8 +92,11 @@ thread_t* thr_create(process_t* parent, thread_start_t entry, thread_isolation_t
 }
 
 thread_t* thr_delete(thread_t* thr) {
+    INTR_KERNEL_GUARD;
     if(!thr)
         return NULL;
+    if(thr->running || thr->ready_queued || thr->wait_queued || thr->reap_queued)
+        fatal("cannot delete a running or queued thread\n");
     ipc_thread_cancel(thr);
     sched_cancel_wait(thr);
     prc_remove_thread(thr->parent, thr);
@@ -135,6 +141,13 @@ thread_t* thr_current() {
 }
 
 void thr_abort(thread_t* target) {
+    bool acquired = false;
+    bool remote = target != thr_current();
+    if(remote)
+        acquired = intr_kernel_begin();
+    else if(intr_state() || (cpu_locals(cpu_current_id())->tlb_ready &&
+                            !cpu_locals(cpu_current_id())->kernel_locked))
+        fatal("self-abort requires a saved interrupt frame\n");
     ipc_thread_cancel(target);
     sched_cancel_wait(target);
     target->state = Aborting;
@@ -158,20 +171,36 @@ void thr_abort(thread_t* target) {
 
     if(target == thr_current())
         sched_schedule();
-    else
+    else if(!target->running)
         sched_terminate(target);
+    else if(!lapic_send_ipi(target->running_cpu, IRQ_RESCHEDULE))
+        fatal("cannot abort remote thread\n");
+    if(remote)
+        intr_kernel_end(&acquired);
 }
 
 void thr_exit(thread_t* thread) {
+    bool acquired = false;
+    bool remote = thread != thr_current();
+    if(remote)
+        acquired = intr_kernel_begin();
+    else if(intr_state() || (cpu_locals(cpu_current_id())->tlb_ready &&
+                            !cpu_locals(cpu_current_id())->kernel_locked))
+        fatal("self-exit requires a saved interrupt frame\n");
     ipc_thread_cancel(thread);
     sched_cancel_wait(thread);
     trace("thread %d in process %d exiting normally\n", thread->id, thread->parent->id);
-    thread->state = Exited;
+    if(thread->state != Aborting)
+        thread->state = Exited;
 
     if(thread == thr_current())
         sched_schedule();
-    else
+    else if(!thread->running)
         sched_terminate(thread);
+    else if(!lapic_send_ipi(thread->running_cpu, IRQ_RESCHEDULE))
+        fatal("cannot stop remote thread\n");
+    if(remote)
+        intr_kernel_end(&acquired);
 }
 
 void thr_exit_current() {

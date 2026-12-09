@@ -6,6 +6,8 @@
 #include "log.h"
 #include "spc.h"
 #include "extp.h"
+#include "tlb.h"
+#include "intr.h"
 
 #include <paging.h>
 
@@ -57,7 +59,7 @@ static inline phys_addr_t vmem_find_unmap(spc_t spc, void* virt, bool unmap) {
     }
 
     if(unmap) {
-        VM_INVAL(virt);
+        tlb_shootdown();
     }
 
     vmem_mgmt_unmap(pd);
@@ -65,6 +67,7 @@ static inline phys_addr_t vmem_find_unmap(spc_t spc, void* virt, bool unmap) {
 }
 
 bool vmem_map(spc_t spc, phys_addr_t phys, void* virt, uint32_t flags) {
+    INTR_KERNEL_GUARD;
     size_t ipd, ipt;
     uintptr_t* pd;
     uintptr_t* pt;
@@ -92,14 +95,18 @@ bool vmem_map(spc_t spc, phys_addr_t phys, void* virt, uint32_t flags) {
 
     if(pt) vmem_mgmt_unmap(pt);
     if(pd) vmem_mgmt_unmap(pd);
+    if(result)
+        tlb_shootdown();
     return result;
 }
 
 phys_addr_t vmem_unmap(spc_t spc, void* virt) {
+    INTR_KERNEL_GUARD;
     return vmem_find_unmap(spc, virt, true);
 }
 
 phys_addr_t vmem_resolve(spc_t spc, void* virt) {
+    INTR_KERNEL_GUARD;
     return vmem_find_unmap(spc, virt, false);
 }
 
@@ -122,10 +129,12 @@ static bool vmem_user_accessible(spc_t spc, uintptr_t virt, uintptr_t required) 
 }
 
 bool vmem_user_readable(spc_t spc, uintptr_t virt) {
+    INTR_KERNEL_GUARD;
     return vmem_user_accessible(spc, virt, PG_PRESENT | PG_USER);
 }
 
 bool vmem_user_writable(spc_t spc, uintptr_t virt) {
+    INTR_KERNEL_GUARD;
     return vmem_user_accessible(spc, virt, PG_PRESENT | PG_USER | PG_WRITABLE);
 }
 

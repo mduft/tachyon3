@@ -9,6 +9,8 @@
 #include "list.h"
 #include "kheap.h"
 #include "spc.h"
+#include "intr.h"
+#include "cpu.h"
 
 #include "paging.h"
 
@@ -106,6 +108,9 @@ static void vmem_mgmt_gen_flag_string(char buf[8], uintptr_t flags) {
 }
 
 void* vmem_mgmt_map(phys_addr_t phys) {
+    if(cpu_locals(cpu_current_id())->tlb_ready &&
+       !cpu_locals(cpu_current_id())->kernel_locked)
+        fatal("temporary mappings require a shared-kernel scope\n");
     register phys_addr_t page = VM_PS_PAGE(phys);
 
     if(VM_OFFSET(phys, VM_PS_STRUCT_SZ) != 0) {

@@ -5,6 +5,14 @@
 
 #include "tachyon.h"
 
+/**
+ * @file
+ * Low-level paging helpers use shared temporary mappings and registry state.
+ * After SMP starts, hold a shared-kernel scope with interrupts disabled across
+ * each complete operation, including the lifetime of all temporary mappings.
+ * The higher-level vmem_* and spc_* helpers acquire these scopes themselves.
+ */
+
 #define VM_SPLIT_ALLOC  0x1     /**< allocate structure if they don't exist. */
 #define VM_SPLIT_LARGE  0x2     /**< operate on large pages, not small */
 #define VM_SPLIT_USER   0x4     /**< verify (and upgrade if neccessary!) usermode access on structures */
