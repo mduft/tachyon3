@@ -12,6 +12,7 @@
 #include "mem.h"
 #include "uapi.h"
 #include "ipc.h"
+#include "lapic.h"
 
 typedef struct {
     thread_t* head;
@@ -106,13 +107,24 @@ static void wait_add(thread_t* thread, uintptr_t oid) {
     _waiting = thread;
 }
 
+static bool sched_eligible(thread_t* thread, uint32_t cpu) {
+    if(thread->idle)
+        return thread->idle_cpu == cpu;
+    if(thread->isolation == IsolationKernel)
+        return lapic_is_bsp();
+    return !thread->parent->scheduled || thread->parent->scheduled_cpu == cpu;
+}
+
 static thread_t* sched_choose(void) {
+    uint32_t cpu = cpu_current_id();
     if(_terminated && _lifecycle && _lifecycle->ready_queued &&
-       _lifecycle->state == Runnable)
+       _lifecycle->state == Runnable && sched_eligible(_lifecycle, cpu))
         return _lifecycle;
-    for(int i = PrioKernel; i >= PrioIdle; --i)
-        if(_sched_queues[i].head)
-            return _sched_queues[i].head;
+    for(int i = PrioKernel; i >= PrioIdle; --i) {
+        for(thread_t* thread = _sched_queues[i].head; thread; thread = thread->ready_next)
+            if(sched_eligible(thread, cpu))
+                return thread;
+    }
     return NULL;
 }
 
@@ -149,6 +161,8 @@ void sched_schedule(void) {
             goto done;
     }
     if(old) {
+        if(old->parent != core)
+            old->parent->scheduled = false;
         if(old->state == Yielded)
             old->state = Runnable;
         if(old->state == Runnable)
@@ -175,13 +189,20 @@ void sched_schedule(void) {
          * The assembly return balances this nesting level before iret. */
         if(!thread->context->ifda_cnt)
             thread->context->ifda_cnt = 1;
+        if(thread->parent != core) {
+            thread->parent->scheduled = true;
+            thread->parent->scheduled_cpu = cpu_current_id();
+        }
         thr_switch(thread);
         /* ipc_resume may need the scheduler's wait/wake operations. */
         spl_unlock(&_sched_lock);
         bool ready = ipc_resume(thread);
         spl_lock(&_sched_lock);
-        if(!ready)
+        if(!ready) {
+            if(thread->parent != core)
+                thread->parent->scheduled = false;
             continue;
+        }
         thread->preempt_at = systime() + SCHED_TIMESLICE_US;
         break;
     }

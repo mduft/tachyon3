@@ -10,6 +10,7 @@
 #include "ksym.h"
 #include "mem.h"
 #include "syscall.h"
+#include "cpu.h"
 
 /** 
  * the maximum supported interrupt gate. this is fixed
@@ -42,6 +43,57 @@ typedef struct {
  * Holds the desciptors of all interrupt gates.
  */
 intr_gate_desc_t intr_gate_table[MAX_INTR];
+static unsigned int smp_kernel_lock;
+static bool smp_kernel_enabled;
+
+static void intr_flush_global_tlb(void) {
+    uintptr_t cr4;
+    asm volatile("mov %%cr4, %0" : "=r"(cr4));
+    if(cr4 & (1u << 7)) {
+        uintptr_t without_pge = cr4 & ~(uintptr_t)(1u << 7);
+        asm volatile("mov %0, %%cr4; mov %1, %%cr4"
+                     :: "r"(without_pge), "r"(cr4) : "memory");
+    } else {
+        uintptr_t cr3;
+        asm volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) :: "memory");
+    }
+}
+
+void intr_smp_enable(void) {
+    if(intr_state() || smp_kernel_enabled)
+        fatal("invalid SMP kernel lock initialization\n");
+    cpu_locals_t* local = cpu_locals(cpu_current_id());
+    __atomic_store_n(&smp_kernel_lock, 1, __ATOMIC_RELAXED);
+    local->kernel_locked = true;
+    __atomic_store_n(&smp_kernel_enabled, true, __ATOMIC_RELEASE);
+}
+
+void intr_smp_enter(void) {
+    if(!__atomic_load_n(&smp_kernel_enabled, __ATOMIC_ACQUIRE))
+        return;
+    cpu_locals_t* local = cpu_locals(cpu_current_id());
+    if(local->kernel_locked)
+        return;
+    while(__atomic_exchange_n(&smp_kernel_lock, 1, __ATOMIC_ACQUIRE)) {
+        while(__atomic_load_n(&smp_kernel_lock, __ATOMIC_RELAXED))
+            asm volatile("pause");
+    }
+    local->kernel_locked = true;
+    intr_flush_global_tlb();
+}
+
+void intr_smp_leave(void) {
+    if(!__atomic_load_n(&smp_kernel_enabled, __ATOMIC_ACQUIRE))
+        return;
+    cpu_locals_t* local = cpu_locals(cpu_current_id());
+    thread_t* current = local->context->thread;
+    if(current && current->isolation == IsolationKernel && !current->idle)
+        return;
+    if(!local->kernel_locked)
+        fatal("SMP kernel lock not owned on interrupt return\n");
+    local->kernel_locked = false;
+    __atomic_store_n(&smp_kernel_lock, 0, __ATOMIC_RELEASE);
+}
 
 void intr_init() {
     memset(intr_gate_table, 0, sizeof(intr_gate_table));

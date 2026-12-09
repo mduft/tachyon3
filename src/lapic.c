@@ -56,10 +56,18 @@ void lapic_init() {
     intr_add(IRQ_SPURIOUS, lapic_handle_spurious);
     intr_add(IRQ_ERROR, lapic_handle_error);
 
+    lapic_init_local();
+    info("local APIC 0x%x on CPU %d enabled at physical %p\n", (APIC_REG(APIC_REG_VERSION) & 0x7F), lapic_cpuid(), lapic_phys());
+}
+
+void lapic_init_local(void) {
+    if(intr_state())
+        fatal("interrupts may not be enabled in lapic_init_local()\n");
+
     APIC_REG(APIC_REG_SV)           = IRQ_SPURIOUS | APIC_SV_ENABLE;
     APIC_REG(APIC_REG_LVT_ERROR)    = IRQ_ERROR;
 
-    APIC_REG(APIC_REG_LVT_LINT0)    = APIC_DM_EXT << 8;
+    APIC_REG(APIC_REG_LVT_LINT0)    = lapic_is_bsp() ? APIC_DM_EXT << 8 : APIC_LVT_MASKED;
     APIC_REG(APIC_REG_LVT_LINT1)    = APIC_DM_NMI << 8;
 
     /* requires back-to-back write */
@@ -74,7 +82,6 @@ void lapic_init() {
     if(!lapic_is_enabled())
         fatal("failed to enable the local APIC on CPU %d\n", lapic_cpuid());
 
-    info("local APIC 0x%x on CPU %d enabled at physical %p\n", (APIC_REG(APIC_REG_VERSION) & 0x7F), lapic_cpuid(), lapic_phys());
 }
 
 cpuid_t lapic_cpuid() {
@@ -88,5 +95,5 @@ void lapic_eoi() {
 
 bool lapic_is_bsp() {
     uint64_t apic = msr_read(IA32_APIC_BASE);
-    return (apic & APIC_BSP);
+    return (apic & APIC_BSP) != 0;
 }

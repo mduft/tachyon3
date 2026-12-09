@@ -56,6 +56,12 @@
 /** emit RME interrupt call */
 #define RME_FUNC_CallInt    RME_CallInt(&rme_state, vec)
 
+static bool conventional_protected;
+
+void rm_protect_conventional(void) {
+    conventional_protected = true;
+}
+
 /** 
  * call RME with the given function. this makes the actual
  * function calling the macro return.
@@ -97,6 +103,10 @@ void rm_init() {
 }
 
 bool rm_int(uint8_t vec, rm_state_t* state) {
+    if(conventional_protected) {
+        warn("real-mode emulation unavailable while AP startup pages are owned\n");
+        return false;
+    }
     //RME_DO(CallInt, state, vec);
     tRME_State rme_state;                       
     memset(&rme_state, 0, sizeof(rme_state));   
@@ -112,5 +122,9 @@ bool rm_int(uint8_t vec, rm_state_t* state) {
 }
 
 bool rm_call(rm_state_t* state) {
+    if(conventional_protected) {
+        warn("real-mode emulation unavailable while AP startup pages are owned\n");
+        return false;
+    }
     RME_DO(Call, state, 0);
 }

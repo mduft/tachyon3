@@ -34,11 +34,19 @@ typedef struct {
 void rm_init();
 
 /**
+ * Prevent real-mode emulation from modifying conventional memory after an AP
+ * startup page has been claimed. Call once during single-CPU initialization.
+ * This restriction remains in force for the kernel lifetime.
+ */
+void rm_protect_conventional(void);
+
+/**
  * Calls a real mode interrupt.
  *
  * @param vec   the interrupt number to call.
  * @param state the cpu state to emulate.
- * @return      true on success, false otherwise.
+ * @return      true on success, false on emulation failure or if conventional
+ *              memory is protected by rm_protect_conventional().
  */
 bool rm_int(uint8_t vec, rm_state_t* state);
 
@@ -47,6 +55,7 @@ bool rm_int(uint8_t vec, rm_state_t* state);
  * in the given cpu state.
  *
  * @param state the cpu state to emulate.
- * @return      true on success, false otherwise.
+ * @return      true on success, false on emulation failure or if conventional
+ *              memory is protected by rm_protect_conventional().
  */
 bool rm_call(rm_state_t* state);

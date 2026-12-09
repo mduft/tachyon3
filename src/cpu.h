@@ -43,7 +43,9 @@ typedef struct {
 struct _tag_thr_context_t;
 
 typedef struct {
-    struct _tag_thr_context_t* context;
+    struct _tag_thr_context_t* context; /**< Current execution context on this CPU. */
+    bool online;                         /**< Whether the CPU has completed startup. */
+    bool kernel_locked;                  /**< Whether this CPU owns the SMP kernel lock. */
 } cpu_locals_t;
 
 #define CPUID_0H                    0x00
@@ -140,6 +142,41 @@ typedef struct {
 void cpu_bsp_init();
 
 /**
+ * Discover enabled firmware processors after the BSP and memory are ready.
+ *
+ * This records topology and allocates an independent bootstrap context for
+ * each enabled CPU; it does not start application processors. CPU-local
+ * addresses are stable for the kernel lifetime after successful discovery.
+ * Call once, before enabling interrupts or starting other CPUs.
+ *
+ * @return true if valid topology including the BSP was recorded.
+ */
+bool cpu_discover(void);
+
+/**
+ * Start discovered application processors in a parked state.
+ * Call once on the BSP after discovery, real-mode mapping and TSC calibration,
+ * with interrupts disabled. Failure leaves affected CPUs offline.
+ */
+void cpu_start_aps(void);
+
+/**
+ * Retrieve the number of enabled firmware processors discovered.
+ *
+ * @return count, or zero when discovery failed or has not been attempted.
+ */
+size_t cpu_discovered_count(void);
+
+/**
+ * Retrieve an APIC ID from the discovered topology.
+ *
+ * @param index zero-based topology index.
+ * @param id    receives the ID on success.
+ * @return      true if index and id are valid.
+ */
+bool cpu_discovered_id(size_t index, uint32_t* id);
+
+/**
  * Queries the cpus features
  *
  * @param leaf  the feature group to query
@@ -148,7 +185,11 @@ void cpu_bsp_init();
 cpuid_leaf_t cpuid(uint32_t leaf);
 
 /**
- * Retrieves the locals for a cpu with the given ID.
+ * Retrieves the locals for a CPU with the given APIC ID.
+ *
+ * Before BSP initialization, returns the bootstrap placeholder. Afterwards,
+ * an unknown ID is fatal. Discovery prepares independent locals for every
+ * enabled CPU; those CPU-local objects remain valid for the kernel lifetime.
  *
  * @param id    the id of the cpu to retrieve locals for.
  * @return      the cpus local variables.

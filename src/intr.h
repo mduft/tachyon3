@@ -60,6 +60,18 @@ void intr_disable();
 bool intr_state();
 
 /**
+ * Enable serialized SMP kernel entry on the BSP after initialization, before
+ * releasing APs. The BSP takes ownership while its current kernel thread runs.
+ */
+void intr_smp_enable(void);
+
+/** Enter the SMP kernel critical section from an interrupt with IF clear. */
+void intr_smp_enter(void);
+
+/** Leave it after restoring the context, before returning to user or CPU-idle execution. */
+void intr_smp_leave(void);
+
+/**
  * Register an interrupt handler for a specific interrupt
  * gate.
  *

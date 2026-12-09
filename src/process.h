@@ -27,6 +27,8 @@ typedef struct _tag_process_t {
     struct _tag_ipc_handle_t* ipc_handles; /**< process-local channel handle table. */
     size_t ipc_handle_count; /**< number of slots in ipc_handles. */
     list_t* threads;        /**< the list of all currently alive threads */
+    bool scheduled;         /**< A CPU is executing a thread in this address space. */
+    uint32_t scheduled_cpu; /**< APIC ID of that CPU while scheduled is true. */
     heap_t heap;            /**< the process' heap for it's address space */
     stack_allocator_t* stka;/**< heap to allocate stack space from */
 } process_t;

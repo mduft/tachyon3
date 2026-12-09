@@ -88,6 +88,8 @@ typedef struct _tag_thread_t {
     struct _tag_thread_t* wait_next;   /**< next entry in the scheduler wait list. */
     uintptr_t wait_object;             /**< wait key supplied to sched_wait(). */
     bool wait_queued;                  /**< whether the thread is in the wait list. */
+    bool idle;                         /**< CPU-bound idle thread, not ordinary work. */
+    uint32_t idle_cpu;                 /**< APIC ID served by an idle thread. */
     syscall_t ipc_operation;           /**< pending IPC syscall, or zero when none. */
     uintptr_t ipc_handle;              /**< endpoint or channel handle for pending IPC. */
     uintptr_t ipc_buffer;              /**< saved user buffer address; revalidated on resume. */

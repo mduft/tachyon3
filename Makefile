@@ -7,7 +7,7 @@
 
 all: all-kernel all-tools all-libs all-apps
 
-.PHONY: all test test-hello test-ipc test-start test-fault test-reap test-bundle-fail test-boot-o2 test-matrix check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
+.PHONY: all test test-hello test-ipc test-start test-fault test-reap test-bundle-fail test-boot-o2 test-matrix test-cpu test-smp check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
 
 all-tools:
 	@for mf in $$(find $(SOURCEDIR)/tools/apps -name Makefile); do $(MAKE) -f $${mf}; done
@@ -72,7 +72,7 @@ BOOT_TEST_TIMEOUT ?= 30
 BOOT_TEST_ISO_TIMEOUT ?= 90
 QEMU ?= qemu-system-x86_64
 
-test: test-host test-layout test-runner test-boot test-iso test-hello test-ipc test-start test-fault test-reap test-bundle-fail test-boot-o2
+test: test-host test-layout test-runner test-boot test-iso test-hello test-ipc test-start test-fault test-reap test-bundle-fail test-boot-o2 test-cpu test-smp
 
 # full local gate: tests, a normal (non-test) kernel build, lint, and the boot tests again under the
 # system QEMU when it differs from the toolchain one (catches QEMU version dependent behavior).
@@ -121,6 +121,18 @@ $(HOST_KHEAP_TEST): tests/host-kheap.c src/kheap.c src/mem.c $(wildcard src/*.h)
 	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
 		$(HOST_SANITIZE) tests/host-kheap.c src/kheap.c src/mem.c -o "$@"
 
+HOST_ACPI_TEST := $(SOURCEDIR)/.build/tests/host-acpi-tests
+$(HOST_ACPI_TEST): tests/host-acpi.c src/acpi.c src/mem.c $(wildcard src/*.h)
+	@mkdir -p "$(dir $@)"
+	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
+		$(HOST_SANITIZE) tests/host-acpi.c src/acpi.c src/mem.c -o "$@"
+
+HOST_CPU_TEST := $(SOURCEDIR)/.build/tests/host-cpu-tests
+$(HOST_CPU_TEST): tests/host-cpu.c src/cpu.c src/mem.c $(wildcard src/*.h)
+	@mkdir -p "$(dir $@)"
+	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
+		$(HOST_SANITIZE) tests/host-cpu.c src/cpu.c src/mem.c -o "$@"
+
 HOST_PMEM_TEST := $(SOURCEDIR)/.build/tests/host-pmem-tests
 $(HOST_PMEM_TEST): tests/host-pmem.c src/pmem.c src/bmap.c src/mem.c $(wildcard src/*.h)
 	@mkdir -p "$(dir $@)"
@@ -128,17 +140,30 @@ $(HOST_PMEM_TEST): tests/host-pmem.c src/pmem.c src/bmap.c src/mem.c $(wildcard 
 		$(HOST_SANITIZE) -Wl,--defsym=_core_lma_ebss=0x200000 \
 		tests/host-pmem.c src/pmem.c src/bmap.c src/mem.c -o "$@"
 
+HOST_SMP_LOW_TEST := $(SOURCEDIR)/.build/tests/host-smp-low-tests
+$(HOST_SMP_LOW_TEST): tests/host-smp-low.c src/smp_low.c src/mem.c $(wildcard src/*.h)
+	@mkdir -p "$(dir $@)"
+	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
+		$(HOST_SANITIZE) tests/host-smp-low.c src/smp_low.c src/mem.c -o "$@"
+
 HOST_IMAGE_TEST := $(SOURCEDIR)/.build/tests/host-image-tests
 $(HOST_IMAGE_TEST): tests/host-image.c src/image.c src/rd_image.c src/mem.c src/string.c $(wildcard src/*.h)
 	@mkdir -p "$(dir $@)"
 	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
 		$(HOST_SANITIZE) tests/host-image.c src/image.c src/rd_image.c src/mem.c src/string.c -o "$@"
 
-test-host: $(HOST_TEST) $(HOST_HEAP_TEST) $(HOST_KHEAP_TEST) $(HOST_PMEM_TEST) $(HOST_IMAGE_TEST)
+test-host: $(HOST_TEST) $(HOST_HEAP_TEST) $(HOST_KHEAP_TEST) $(HOST_ACPI_TEST) $(HOST_CPU_TEST) $(HOST_PMEM_TEST) $(HOST_SMP_LOW_TEST) $(HOST_IMAGE_TEST)
 	@"$(HOST_TEST)"
 	@"$(HOST_HEAP_TEST)"
 	@"$(HOST_KHEAP_TEST)"
+	@"$(HOST_ACPI_TEST)"
+	@"$(HOST_CPU_TEST)"
+	@"$(HOST_CPU_TEST)" 1
+	@"$(HOST_CPU_TEST)" 2
+	@"$(HOST_CPU_TEST)" 3
+	@"$(HOST_CPU_TEST)" 4
 	@"$(HOST_PMEM_TEST)"
+	@"$(HOST_SMP_LOW_TEST)"
 	@"$(HOST_IMAGE_TEST)"
 
 test-layout:
@@ -157,12 +182,39 @@ test-boot: all-kernel
 	@bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" \
 		"$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" $(BOOT_TEST_MARKERS)
 
+test-cpu: all-kernel
+	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \
+		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg"
+	@set -e; for smp in 1 2 4; do \
+		echo "CPU discovery: $$smp CPUs"; \
+		BOOT_SMP=$$smp bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+			"$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+			"ACPI discovered $$smp enabled CPUs" TACHYON_TEST_CPU_LOCALS \
+			"APs parked: $$((smp - 1))"; \
+	done
+	@BOOT_SMP=3 BOOT_APPEND="-smp-test-timeout" bash "$(SOURCEDIR)/tests/boot.sh" \
+		"$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_LATE_AP_REJECTED "APs parked: 1"
+	@BOOT_APPEND="-rtc-test-delay" bash "$(SOURCEDIR)/tests/boot.sh" \
+		"$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_RTC_DELAY
+
+test-smp: all-kernel
+	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \
+		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg"
+	@set -e; for smp in 2 4; do \
+		echo "SMP user scheduling: $$smp CPUs"; \
+		BOOT_SMP=$$smp BOOT_APPEND="-boottest=smp" bash "$(SOURCEDIR)/tests/boot.sh" \
+			"$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+			TACHYON_TEST_SMP_THREADS; \
+	done
+
 # the real deployment path: GRUB2 rescue ISO, multiboot kernel.
 test-iso: all-kernel
 	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \
 		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg" "$(BOOT_TEST_ISO)"
 	@bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" iso "$(BOOT_TEST_ISO)" - \
-		"$(BOOT_TEST_ISO_TIMEOUT)" $(BOOT_TEST_MARKERS)
+		"$(BOOT_TEST_ISO_TIMEOUT)" $(BOOT_TEST_MARKERS) "APs parked: $$(($${BOOT_SMP:-2} - 1))"
 
 test-hello: all-kernel
 	@python3 "$(SOURCEDIR)/tests/apps-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" hello
@@ -201,6 +253,9 @@ test-boot-o2: all-kernel
 	@BOOT_APPEND="-boottest=channel-cancel" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
 		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
 		TACHYON_TEST_IPC_CANCELLED TACHYON_TEST_REAPED
+	@BOOT_SMP=4 BOOT_APPEND="-boottest=smp" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_SMP_THREADS
 
 # deliberate faults (see src/boottest.c): user mode misbehavior must only kill the offending thread,
 # kernel mode faults must abort the guest with a backtrace. one kernel, scenario selected via cmdline.

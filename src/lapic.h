@@ -89,7 +89,7 @@
 #define APIC_LVT_TRIGGER_LEVEL  (1 << 15)
 #define APIC_LVT_REMOTE_IRR     (1 << 14)
 #define APIC_LVT_IN_PIN_POL     (1 << 13)
-#define APIC_LVT_MASKED         (1 << 17)
+#define APIC_LVT_MASKED         (1 << 16)
 
 #define APIC_REG(x) *((volatile uint32_t*)(APIC_VIRTUAL + x))
 
@@ -98,6 +98,12 @@
  * registers, so that RDTSCP returns the correct APIC ID.
  */
 void lapic_init();
+
+/**
+ * Program the current CPU's local APIC after the shared mapping and handlers
+ * were initialized on the BSP. Interrupts must be disabled.
+ */
+void lapic_init_local(void);
 
 /**
  * Retrieves the CPUs APIC id. This may be done by calling RDTSCP,
@@ -125,3 +131,11 @@ bool lapic_is_bsp();
  * @return true if enabled, false otherwise.
  */
 bool lapic_is_enabled();
+
+/**
+ * Start a periodic scheduler tick on an AP after BSP timer calibration.
+ * The shared timer handler must already be registered; interrupts stay disabled.
+ *
+ * @return true if the timer could be programmed.
+ */
+bool lapic_timer_start_ap(void);

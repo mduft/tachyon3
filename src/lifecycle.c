@@ -12,8 +12,8 @@
 
 static void lifecycle_thread(struct _tag_uapi_desc_t const* uapi) {
     for(;;) {
-        /* Only the BSP schedules threads. The old interrupt handler has
-         * returned before this thread can free its context. */
+        /* The kernel lock is released only after the old interrupt handler
+         * has finished using its context, including on another CPU. */
         thread_t* thread;
         while((thread = sched_take_terminated()) != NULL) {
             process_t* process = thread->parent;

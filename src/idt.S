@@ -10,6 +10,7 @@ SECTION_BOOT_DATA
 .global x86_64_idt_init
 .global x86_64_idt_set
 .global x86_64_idt
+.global x86_64_idt_load
 
 .type x86_64_idt_init, @function
 .type x86_64_idt_set, @function
@@ -43,6 +44,10 @@ _x86_64_isr_reg_dmp:
     .asciz "regs: %x %x %x\n"
 
 .section .text
+
+x86_64_idt_load:
+    lidt (x86_64_idt_ptr)
+    ret
 
 .macro x86_64_isr num, has_err, res=0
 .type _x86_64_isr\num, @function
@@ -78,9 +83,18 @@ _x86_64_isr\num:
     push %rdx
     push %rdi
     push %rsi
+    push %r8
+    push %r9
+    push %r10
+    push %r11
     call intr_disable    # fake disabling (adjusts d/a count).
+    call intr_smp_enter
     call thr_ctx_get     # retrieve the current context.
-    mov %rax, 0x30(%rsp) # save the pointer to the reserved stack space.
+    mov %rax, 0x50(%rsp) # save the pointer to the reserved stack space.
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
     pop %rsi
     pop %rdi
     pop %rdx
@@ -112,6 +126,30 @@ _x86_64_isr\num:
     call intr_enable     # decrement interrupt counter.
 
     call x86_64_isr_state_restore
+
+    # The old context is no longer accessed after restore. Releasing the
+    # kernel lock here lets another CPU schedule or reap it safely.
+    push %rax
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rdi
+    push %rsi
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    call intr_smp_leave
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rsi
+    pop %rdi
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    pop %rax
 
     .endif
     # ATTENTION: the cpu does _not_ pop an error code, even when it

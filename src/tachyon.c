@@ -34,6 +34,7 @@
 #include "cmd.h"
 #include "boottest.h"
 #include "app.h"
+#include "smp.h"
 
 #include "vmem_mgmt.h"
 
@@ -164,6 +165,9 @@ static void boot_next() {
     ioapic_init();
     rm_init();
 
+    /* Discover topology before starting application processors. */
+    cpu_discover();
+
     /* initialize the kernels system timer. this may rely on
      * platform components (fex. i/o apic)! */
     systime_init();
@@ -171,6 +175,8 @@ static void boot_next() {
     /* initialize timer related subsystems. those may rely on
      * the kernel system timesource beeing initialized */
     tmr_init();
+
+    cpu_start_aps();
 
     info("kernel heap: used bytes: %ld, allocated blocks: %ld\n", kheap.state.used_bytes, kheap.state.block_count);
     locals.pmem = pmem_info();
@@ -196,6 +202,7 @@ static void boot_next() {
 #endif
     prc_enable_shutdown();
     locals.init->state = Exited;
+    smp_schedule_aps();
     sched_start();
     fatal("kernel ended unexpectedly.\n");
 }

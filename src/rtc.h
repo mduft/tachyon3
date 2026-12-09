@@ -25,7 +25,8 @@ typedef bool (*rtc_calibrate_cb_t)(uint64_t systime, uint64_t increment);
 /**
  * Returns the current system time in microseconds. The number
  * of us is to be understood as offset from the time the system
- * timer started to tick.
+ * timer started to tick. Interpolation and delayed-tick accounting rely on a
+ * calibrated TSC that is consistent across CPUs.
  *
  * @return system uptime in microseconds
  */

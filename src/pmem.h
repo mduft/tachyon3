@@ -28,6 +28,8 @@ void pmem_init();
  * The region must be contigous. If the regions extents
  * cross those of existing regions, it is shortened to
  * fit in the free area.
+ * This is an initialization-only operation and must not run concurrently
+ * with physical memory allocation or reservation.
  *
  * @param start     the beginning physical address.
  * @param length    the length of the region in bytes.
@@ -47,6 +49,38 @@ void pmem_add(phys_addr_t start, size_t length);
  *                  successfull, 0 (zero) otherwise.
  */
 phys_addr_t pmem_alloc(size_t length, off_t align);
+
+/**
+ * Try to allocate contiguous physical pages within a half-open range.
+ *
+ * The complete allocation must lie in one managed region and in
+ * [start, end). This never returns address zero or aborts on exhaustion.
+ * The allocator owns the pages until they are passed to pmem_free().
+ * Allocation is serialized against other physical-page operations and is
+ * safe to call with interrupts enabled or already disabled.
+ * The caller must ensure firmware, bootloader and other owners have been
+ * excluded from the managed free pages; this does not establish ownership.
+ *
+ * @param start     inclusive, page-aligned lower physical address.
+ * @param end       exclusive, page-aligned upper physical address.
+ * @param length    nonzero, page-multiple allocation size.
+ * @param alignment power-of-two physical alignment, at least one page.
+ * @return          allocated physical address, or zero for invalid arguments
+ *                  or if no suitable free pages exist.
+ */
+phys_addr_t pmem_try_alloc_range(phys_addr_t start, phys_addr_t end,
+                                 size_t length, size_t alignment);
+
+/**
+ * Claim one initially free conventional-memory page after the blanket
+ * low-memory reservation. This only accounts for physical allocator usage
+ * before that reservation; the caller must separately exclude firmware,
+ * bootloader and real-mode users. A successful claim lasts for kernel life.
+ *
+ * @param page page-aligned physical address below 0xa0000, excluding zero.
+ * @return true if the page was initially free and has not been claimed.
+ */
+bool pmem_claim_conventional(phys_addr_t page);
 
 /**
  * Reserves the physical memory at the given location.

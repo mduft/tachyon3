@@ -51,9 +51,15 @@ Rules that protect the kernel from silent breakage. Details live in the code.
 - No SSE/FPU, no red zone in kernel code; keep the existing compile flags.
 - Inline assembly must declare all clobbers/outputs (a bad `rdtsc` once produced
   garbage timestamps and broke timers).
-- The lifecycle thread reaps terminated threads only after their interrupt
-  handler has returned. This relies on scheduling only the BSP; AP scheduling
-  requires cross-CPU quiescence before freeing thread contexts and address spaces.
+- The SMP kernel lock serializes kernel execution. Release it only after
+  interrupt return has finished accessing the old context; otherwise another
+  CPU may schedule or reap it too early. Kernel threads are BSP-only, and at
+  most one CPU may run a user process until page-table mutation and TLB
+  shootdowns are made safe across CPUs. Flush local global mappings on lock
+  acquisition. Nested faults and NMIs are not a supported recovery mechanism.
+- AP startup pages and contexts are retained even on timeout: a late AP may
+  still execute them. Never allow real-mode emulation to modify conventional
+  memory after an AP startup page is claimed.
 - The lifecycle thread waits until cleanup is pending; the idle thread only waits
   for interrupts. The scheduler prioritizes pending cleanup, then considers
   runnable priorities in descending order; higher-priority threads can starve

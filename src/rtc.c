@@ -55,11 +55,23 @@ static uint64_t _tsc_hz = 0;
 
 static rtc_calibrate_cb_t _calibrate = NULL;
 
+static uint64_t rtc_systime_at(uint64_t current) {
+    uint64_t tsc_us = 0;
+    if(_tsc_hz && current > _tsc_at_tick) {
+        uint64_t ticks = current - _tsc_at_tick;
+        tsc_us = (ticks / _tsc_hz) * 1000000 +
+                 ((ticks % _tsc_hz) * 1000000) / _tsc_hz;
+    }
+    return _systime + tsc_us;
+}
+
 static bool rtc_tick_handler(interrupt_t* state) {
     intr_disable();
-    _systime += _increment;
-
-    _tsc_at_tick = tsc_read();
+    uint64_t current = tsc_read();
+    uint64_t next = _systime + _increment;
+    uint64_t elapsed = rtc_systime_at(current);
+    _systime = elapsed > next ? elapsed : next;
+    _tsc_at_tick = current;
 
     if(_calibrate) {
         if(!_calibrate(_systime, _increment))
@@ -112,16 +124,7 @@ static systime_desc_t const* rtc_ext() {
 INSTALL_EXTENSION(EXTP_SYSTIME, rtc_ext, "realtime clock");
 
 uint64_t rtc_systime() {
-    register uint64_t current = tsc_read();
-    register uint64_t tsc_us = 0;
-
-    register int64_t tsc_diff = current - _tsc_at_tick;
-
-    if(_tsc_hz && tsc_diff > 0) {
-        tsc_us = (tsc_diff * 1000000) / _tsc_hz;
-    }
-
-    return _systime + tsc_us;
+    return rtc_systime_at(tsc_read());
 }
 
 uint8_t rtc_set_rate(uint8_t rate) {

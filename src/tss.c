@@ -36,22 +36,31 @@ void tss_init() {
     }
 
     tss_t* tss = kheap_alloc(sizeof(tss_t));
+    if(!tss)
+        fatal("failed to allocate TSS\n");
     memset(tss, 0, sizeof(tss_t));
+    tss->iobm_off = sizeof(*tss);
 
     /* allocate IST stacks, ring stacks...
      * the stack descriptor is currently discarded, as we never want/need
      * to free those stacks again... maybe in the future? cpu hotplug? */
     stack_t* fstk = stka_alloc(kstack_allocator);
+    if(!fstk)
+        fatal("failed to allocate fault stack\n");
     tss->ist[IST_FAULT_STACK] = fstk->top;
     info("IST fault stack at %p - %p\n", fstk->mapped, fstk->top);
 
     stack_t* sstk = stka_alloc(kstack_allocator);
+    if(!sstk)
+        fatal("failed to allocate system call stack\n");
     tss->ist[IST_SYSC_STACK] = sstk->top;
     info("IST system call stack at %p - %p\n", sstk->mapped, sstk->top);
 
     stack_t* lstk = stka_alloc(kstack_allocator);
+    if(!lstk)
+        fatal("failed to allocate low-level interrupt stack\n");
     tss->ist[IST_LLHW_STACK] = lstk->top;
     info("IST low-level stack at %p - %p\n", lstk->mapped, lstk->top);
 
-    dyngdt_set(GDT_KTSS, (uintptr_t)tss, sizeof(tss_t), GDT_TYPE_TSS, RING_USERSPACE, true, true);
+    dyngdt_set(GDT_KTSS, (uintptr_t)tss, sizeof(tss_t) - 1, GDT_TYPE_TSS, RING_USERSPACE, true, true);
 }

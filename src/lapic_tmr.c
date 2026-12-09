@@ -12,6 +12,7 @@
 #include <intr.h>
 #include <log.h>
 #include <systime.h>
+#include <sched.h>
 
 #define MAX_INIT_RETRIES    10000
 #define CALIBRATE_COUNT     0xFFFFFFFF
@@ -23,10 +24,23 @@ static tmr_cb_t _master;
 static volatile uint64_t _lapic_hz = 0;
 
 static bool lapic_tmr_handler(interrupt_t* state) {
-    if(_master)
+    if(!lapic_is_bsp())
+        sched_schedule();
+    else if(_master)
         _master();
 
     lapic_eoi();
+    return true;
+}
+
+bool lapic_timer_start_ap(void) {
+    uint64_t per_us = _lapic_hz / 1000000;
+    if(intr_state() || !per_us || per_us > 0xffffffffu / SCHED_TIMESLICE_US)
+        return false;
+    uint64_t count = per_us * SCHED_TIMESLICE_US;
+    APIC_REG(APIC_REG_DIVIDE_CONFIG) = 0xb;
+    APIC_REG(APIC_REG_LVT_TIMER) = IRQ_LAPIC_TIMER | APIC_TM_PERIODIC;
+    APIC_REG(APIC_REG_INITIAL_COUNT) = count;
     return true;
 }
 

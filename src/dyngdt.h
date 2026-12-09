@@ -60,6 +60,30 @@ void dyngdt_init_spinlock();
 void dyngdt_init_and_lock();
 
 /**
+ * Write a descriptor into a caller-owned GDT of at least GDT_VSZ bytes.
+ * The table must not be concurrently accessed or active on another CPU.
+ *
+ * @param gdt   table storage.
+ * @param sel   byte-offset selector, aligned to eight bytes.
+ * @param base  descriptor base.
+ * @param limit descriptor limit.
+ * @param flags descriptor type.
+ * @param dpl   descriptor privilege level, 0 through 3.
+ * @param large whether this is a 64-bit code/data descriptor.
+ * @param sys   true for a system descriptor.
+ */
+void dyngdt_write(void* gdt, uint16_t sel, uintptr_t base, uint32_t limit,
+                  uint32_t flags, uint8_t dpl, bool large, bool sys);
+
+/**
+ * Load a complete caller-owned GDT and its TSS on the current CPU.
+ * The table and TSS must remain mapped and alive while in use.
+ *
+ * @param gdt virtual address of a GDT of at least GDT_VSZ bytes.
+ */
+void dyngdt_activate(void* gdt);
+
+/**
  * Sets a gate or system descriptor in the given dynamic GDT.
  *
  * @param sel   the selector to set.

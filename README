@@ -146,9 +146,9 @@ Process teardown closes all handles and releases channel storage. No allocation
 occurs in queue transfer or scheduler ready/wait transitions.
 
 The scheduler separates intrusive priority-ready queues from wait registrations.
-Condition checks and registration are serialized with interrupts disabled on
-the BSP; wake makes a thread runnable, and saved IPC state completes at interrupt
-return, not by retaining a kernel C stack. This is not SMP scheduling. Messages
+Condition checks and registration are serialized with interrupts disabled and
+the SMP kernel lock held; wake makes a thread runnable, and saved IPC state
+completes at interrupt return, not by retaining a kernel C stack. Messages
 may implement application request/reply or one-way events, but combined calls,
 wait-any/subscriptions, callback dispatch, handle transfer, and shared-memory
 attachments are not implemented yet.
@@ -162,9 +162,28 @@ kernel reaps exited or faulted threads from a dedicated lifecycle thread after
 switching away, and frees a user process when its last thread is reaped. Once startup
 is complete and no user processes remain, it disables interrupts and halts
 the BSP; this is not a power-off. A waiting user thread keeps its process
-alive. Scheduling currently uses only the BSP; future SMP scheduling requires
-cross-CPU coordination before reaping or shutdown. This is not yet a
-production isolation or capability implementation.
+alive. APs have their own idle threads and scheduler timers and can run user
+threads from different processes concurrently. Kernel execution is serialized
+by a coarse global lock; kernel threads run on the BSP, and at most one thread
+of each user process runs at a time. The lock is held until interrupt return
+has finished accessing the old context, protecting reaping and address-space
+changes. Kernel mappings are flushed locally on lock acquisition; there is no
+general TLB shootdown mechanism. Shutdown currently halts the BSP rather than
+coordinating an AP shutdown. This is not yet a production isolation or
+capability implementation.
+
+The BSP discovers enabled processors from the legacy BIOS ACPI RSDP and the
+MADT, validating table checksums and entry bounds. It starts supported APs
+through INIT/SIPI and prepares independent descriptor tables, interrupt stacks
+and bootstrap contexts. Missing or invalid firmware tables, unsupported CPUs
+or startup failures leave those CPUs offline. UEFI-provided RSDP discovery,
+x2APIC startup and APIC IDs above 255 are not supported. Each attempted AP
+startup permanently retains a safely claimed conventional-memory page and its
+context, including after a timeout, so late arrivals cannot use recycled
+memory. Once a startup page is claimed, real-mode emulation is disabled because
+it can modify conventional memory. AP timers currently use the BSP-calibrated
+local APIC frequency; heterogeneous timer frequencies are not supported. The
+time source also assumes consistent TSC behavior across CPUs.
 
 Local verification:
 ===================
@@ -181,6 +200,8 @@ Do not run it automatically just to execute the checks.
     make test-layout    # verify kernel BSS linker and Multiboot boundaries
     make test-runner    # exercise the boot runner's pass/failure handling
     make test-boot      # build and run a separate test kernel in headless QEMU
+    make test-cpu       # verify CPU discovery, AP startup and late-AP cancellation
+    make test-smp       # exercise user scheduling and IPC on every started AP
     make test-iso       # same boot test through a GRUB ISO
     make test-hello     # normal boot: two app instances, timing and interleaving
     make test-ipc       # channel blocking/closure/cancellation and real bundle exchange

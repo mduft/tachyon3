@@ -16,16 +16,50 @@
 #include "io.h"
 #include "app.h"
 #include "kheap.h"
+#include "mem.h"
 #include "vmem.h"
 #include "pmem.h"
 #include "ldsym.h"
 #include "extp.h"
 #include "ipc.h"
+#include "cpu.h"
+#include "lapic.h"
+#include "smp.h"
+#include "systime.h"
 
 #define TEST_ENDPOINT 97u
 
+static bool* smp_seen;
+static size_t smp_seen_count;
+static pid_t* smp_pids;
+static process_t** smp_process_ptrs;
+static size_t smp_processes;
+static size_t smp_reaped;
+static bool smp_parallel;
+static bool channel_ready;
+
 static ipc_status_t test_ipc_service(ipc_message_t* message) {
-    message->value = TEST_ENDPOINT;
+    if(message->method == 2 && smp_seen) {
+        size_t active = 0;
+        for(size_t i = 0; i < smp_processes; ++i)
+            if(smp_process_ptrs[i] && smp_process_ptrs[i]->scheduled)
+                ++active;
+        if(active > 1)
+            smp_parallel = true;
+        uint32_t current = cpu_current_id();
+        for(size_t i = 0; i < cpu_discovered_count(); ++i) {
+            uint32_t id;
+            if(cpu_discovered_id(i, &id) && id == current && !lapic_is_bsp() && !smp_seen[i]) {
+                smp_seen[i] = true;
+                ++smp_seen_count;
+                info("TACHYON_TEST_AP_USER_%d\n", id);
+                break;
+            }
+        }
+    }
+    if(message->method == 3)
+        channel_ready = true;
+    message->value = message->method == 4 ? channel_ready : TEST_ENDPOINT;
     return IpcOk;
 }
 
@@ -54,6 +88,7 @@ static void boottest_grant(process_t* process) {
 
 typedef enum {
     ScenarioBasic,          /* user thread does a syscall and exits */
+    ScenarioSmp,            /* user threads execute and call services on APs */
     ScenarioChannel,        /* bounded FIFO, blocked send/receive, peer closure */
     ScenarioChannelCancel,  /* another thread closes a blocked operation's handle */
     ScenarioUserNull,       /* user thread touches an unmapped page; must be killed, kernel survives */
@@ -91,6 +126,34 @@ static size_t repeat_pages;
 
 static void boottest_start_marker(void);
 
+static void boottest_cpu_locals(void) {
+    size_t count = cpu_discovered_count();
+    if(!count)
+        return;
+    thr_context_t* current = thr_ctx_get();
+    for(size_t i = 0; i < count; ++i) {
+        uint32_t id;
+        if(!cpu_discovered_id(i, &id))
+            fatal("boot test: missing CPU ID\n");
+        cpu_locals_t* local = cpu_locals(id);
+        if(!local || !local->context)
+            fatal("boot test: missing CPU-local context\n");
+        if((id == cpu_current_id()) != (local->context == current))
+            fatal("boot test: incorrect BSP context\n");
+        if(id != cpu_current_id() && local->context->thread)
+            fatal("boot test: AP bootstrap context has a thread\n");
+        for(size_t j = 0; j < i; ++j) {
+            uint32_t other;
+            if(!cpu_discovered_id(j, &other))
+                fatal("boot test: missing CPU ID\n");
+            cpu_locals_t* previous = cpu_locals(other);
+            if(previous == local || previous->context == local->context)
+                fatal("boot test: CPUs share bootstrap state\n");
+        }
+    }
+    info("TACHYON_TEST_CPU_LOCALS\n");
+}
+
 static char const SECTION(SECT_USER_DATA) msg_syscall[] = "TACHYON_TEST_USER_SYSCALL\n";
 static char const SECTION(SECT_USER_DATA) msg_format[] = "TACHYON_TEST_FORMAT_%s\n";
 static char const SECTION(SECT_USER_DATA) msg_exit[] = "error: user thread survived SysThrExit\n";
@@ -104,11 +167,39 @@ static char const SECTION(SECT_USER_DATA) msg_channel_peer[] = "TACHYON_TEST_IPC
 static char const SECTION(SECT_USER_DATA) msg_channel_error[] = "error: IPC channel test failed\n";
 static char const SECTION(SECT_USER_DATA) msg_channel_cancelled[] = "TACHYON_TEST_IPC_CANCELLED\n";
 
+static void SECTION(SECT_USER_CODE) user_smp(uapi_desc_t const* uapi) {
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = 2;
+    message.length = 0;
+    message.value = 0;
+    for(size_t round = 0; round < 4; ++round) {
+        if(uapi->syscall(SysIpcCall, TEST_ENDPOINT, (uintptr_t)&message) != IpcOk)
+            uapi->log(Error, msg_pointer);
+        for(volatile size_t i = 0; i < 1000000; ++i)
+            asm volatile("pause");
+        uapi->syscall(SysYield, 0, 0);
+    }
+}
+
 static void SECTION(SECT_USER_CODE) channel_request(ipc_open_t* request) {
     request->version = IPC_MESSAGE_VERSION;
     request->handle = 0;
     for(size_t i = 0; i < sizeof(request->name); ++i)
         request->name[i] = i < sizeof(channel_name) ? channel_name[i] : 0;
+}
+
+static bool SECTION(SECT_USER_CODE) channel_control(uapi_desc_t const* uapi,
+                                                     uapi_word_t method, uapi_word_t* value) {
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = method;
+    message.length = 0;
+    message.value = 0;
+    if(uapi->syscall(SysIpcCall, TEST_ENDPOINT, (uintptr_t)&message) != IpcOk)
+        return false;
+    *value = message.value;
+    return true;
 }
 
 static void SECTION(SECT_USER_CODE) user_channel_creator(uapi_desc_t const* uapi) {
@@ -137,6 +228,9 @@ static void SECTION(SECT_USER_CODE) user_channel_creator(uapi_desc_t const* uapi
     io.message.value = IPC_QUEUE_DEPTH;
     if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcWouldBlock)
         goto failed;
+    uapi_word_t ready;
+    if(!channel_control(uapi, 3, &ready))
+        goto failed;
     io.flags = 0;
     if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcOk)
         goto failed;
@@ -161,6 +255,13 @@ failed:
 }
 
 static void SECTION(SECT_USER_CODE) user_channel_peer(uapi_desc_t const* uapi) {
+    uapi_word_t ready = 0;
+    while(!ready) {
+        if(!channel_control(uapi, 4, &ready))
+            goto failed;
+        if(!ready)
+            uapi->syscall(SysYield, 0, 0);
+    }
     ipc_open_t request;
     channel_request(&request);
     if(uapi->syscall(SysIpcOpen, (uintptr_t)&request, 0) != IpcOk)
@@ -356,6 +457,7 @@ static void boottest_start_marker(void) {
 static int expected_user_state(void) {
     switch(scenario) {
     case ScenarioBasic:
+    case ScenarioSmp:
     case ScenarioChannel:
     case ScenarioChannelCancel:
     case ScenarioUserBadSyscall:
@@ -379,6 +481,18 @@ static int expected_user_state(void) {
 void boottest_thread_reaped(thread_t const* thread) {
     pid_t pid = thread->parent->id;
     thread_state_t state = thread->state;
+    if(scenario == ScenarioSmp && pid != core->id) {
+        for(size_t i = 0; i < smp_processes; ++i) {
+            if(smp_pids[i] == pid) {
+                if(state != Exited)
+                    fatal("boot test: SMP user thread aborted\n");
+                smp_process_ptrs[i] = NULL;
+                ++smp_reaped;
+                return;
+            }
+        }
+        fatal("boot test: unexpected SMP process\n");
+    }
     if(pid == core->id) {
         freed_kernel_stack = thread->stack->mapped;
         return;
@@ -437,6 +551,16 @@ void boottest_lifecycle(void) {
 }
 
 void boottest_shutdown(void) {
+    if(scenario == ScenarioSmp) {
+        if(prc_user_count() || smp_reaped != smp_processes ||
+           smp_seen_count != smp_parked_count() || !smp_parallel)
+            fatal("boot test: AP user execution or cleanup incomplete\n");
+        info("TACHYON_TEST_SMP_THREADS\n");
+        info("TACHYON_TEST_PASS\n");
+        outl(0x10, 0xf4);
+        for(;;)
+            asm volatile("cli; hlt");
+    }
     bool waiting_scenario = scenario == ScenarioReapWait || scenario == ScenarioReapFaultWait;
     size_t expected_threads = waiting_scenario || scenario == ScenarioChannelCancel ? 2 : 1;
     if(prc_user_count() != 0 || user_reaped != expected_threads ||
@@ -457,6 +581,7 @@ void boottest_shutdown(void) {
 static scenario_t select_scenario(void) {
     static struct { char const* name; scenario_t id; } const names[] = {
         { "basic", ScenarioBasic },
+        { "smp", ScenarioSmp },
         { "channel", ScenarioChannel },
         { "channel-cancel", ScenarioChannelCancel },
         { "user-null", ScenarioUserNull },
@@ -492,7 +617,40 @@ static scenario_t select_scenario(void) {
 }
 
 void boottest_start(void) {
+    boottest_cpu_locals();
+    for(char const** argument = cmd_get(); *argument; ++argument) {
+        if(strcmp(*argument, "-rtc-test-delay") == 0) {
+            systime_stall(1500000);
+            info("TACHYON_TEST_RTC_DELAY\n");
+        }
+    }
     scenario = select_scenario();
+
+    if(scenario == ScenarioSmp) {
+        size_t count = cpu_discovered_count();
+        if(count < 2 || smp_parked_count() != count - 1 ||
+           count > (size_t)-1 / (2 * sizeof(*smp_pids)) ||
+           count > (size_t)-1 / (2 * sizeof(*smp_process_ptrs)))
+            fatal("boot test: APs unavailable for scheduling\n");
+        smp_processes = count * 2;
+        smp_seen = kheap_alloc(count * sizeof(*smp_seen));
+        smp_pids = kheap_alloc(smp_processes * sizeof(*smp_pids));
+        smp_process_ptrs = kheap_alloc(smp_processes * sizeof(*smp_process_ptrs));
+        if(!smp_seen || !smp_pids || !smp_process_ptrs)
+            fatal("boot test: cannot allocate SMP tracking\n");
+        memset(smp_seen, 0, count * sizeof(*smp_seen));
+        for(size_t i = 0; i < smp_processes; ++i) {
+            process_t* process = prc_new(spc_new(), PrioNormal);
+            boottest_grant(process);
+            thread_t* thread = process ? thr_create(process, user_smp, IsolationUser) : NULL;
+            if(!thread)
+                fatal("boot test: cannot create SMP user thread\n");
+            smp_pids[i] = process->id;
+            smp_process_ptrs[i] = process;
+            sched_add(thread);
+        }
+        return;
+    }
 
     if(scenario == ScenarioChannel) {
         process_t* creator = prc_new(spc_new(), PrioHighest);
@@ -566,6 +724,7 @@ void boottest_start(void) {
 
     switch(scenario) {
     case ScenarioBasic:             user_entry = (thread_start_t)user_basic; break;
+    case ScenarioSmp:               break;
     case ScenarioChannel:           break;
     case ScenarioChannelCancel:     break;
     case ScenarioUserNull:          user_entry = (thread_start_t)user_null; break;

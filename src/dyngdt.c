@@ -33,12 +33,13 @@ void dyngdt_init_and_lock() {
     memset((void*)GDT_VIRTUAL, 0, GDT_VSZ);
 }
 
-void dyngdt_set(uint16_t sel, uintptr_t base, uint32_t limit, uint32_t type, uint8_t dpl, bool large, bool sys) {
+void dyngdt_write(void* gdt, uint16_t sel, uintptr_t base, uint32_t limit,
+                  uint32_t type, uint8_t dpl, bool large, bool sys) {
     if(dpl > 3)
         fatal("dpl out of range for gdt entry: %d\n", dpl);
-
-    if(!spl_locked(&global_gdt_init_lock))
-        fatal("global gdt initialization lock not locked!\n");
+    if(!gdt || (sel & 7) || sel >= GDT_VSZ ||
+       (sys && (type & GDT_TYPE_TSS) && sel > GDT_VSZ - 16))
+        fatal("invalid dynamic gdt selector\n");
 
     selector_t selector;
     memset(&selector, 0, sizeof(selector_t));
@@ -50,8 +51,8 @@ void dyngdt_set(uint16_t sel, uintptr_t base, uint32_t limit, uint32_t type, uin
     selector.fields.dpl = dpl;
     selector.fields.present = 1;
     selector.fields.limit_high = (limit >> 16) & 0xF;
-    selector.fields.large =(large ? 1 : 0);
-    selector.fields.opsz = (large ? 0 : 1); // 16 bit not supported! either 64 (large) or 32bit.
+    selector.fields.large = (!sys && large ? 1 : 0);
+    selector.fields.opsz = (!sys && !large ? 1 : 0);
     selector.fields.base_m_high = (base >> 24) & 0xFF;
 
     if(!sys) {
@@ -60,7 +61,7 @@ void dyngdt_set(uint16_t sel, uintptr_t base, uint32_t limit, uint32_t type, uin
     }
 
     sel /= 8; // offset to index into raw gdt array.
-    uint64_t* raw_gdt = (uint64_t*)GDT_VIRTUAL;
+    uint64_t* raw_gdt = gdt;
 
     raw_gdt[sel] = selector.bytes;
 
@@ -73,15 +74,18 @@ void dyngdt_set(uint16_t sel, uintptr_t base, uint32_t limit, uint32_t type, uin
     }
 }
 
-void dyngdt_activate_and_unlock() {
+void dyngdt_set(uint16_t sel, uintptr_t base, uint32_t limit, uint32_t type, uint8_t dpl, bool large, bool sys) {
     if(!spl_locked(&global_gdt_init_lock))
         fatal("global gdt initialization lock not locked!\n");
+    dyngdt_write((void*)GDT_VIRTUAL, sel, base, limit, type, dpl, large, sys);
+}
 
+void dyngdt_activate(void* gdt) {
     struct {
         uint16_t limit;
         uint64_t base;
     } PACKED gdt_ptr = {
-        GDT_VSZ, vmem_resolve(spc_current(), (void*)GDT_VIRTUAL)
+        GDT_VSZ - 1, (uintptr_t)gdt
     };
 
     asm volatile (
@@ -92,10 +96,17 @@ void dyngdt_activate_and_unlock() {
         "\t1:\n"
         "\tmovq %2, %%rax\n"
         "\tmovq %%rax, %%ss\n"
+        "\tmovq %%rax, %%ds\n"
+        "\tmovq %%rax, %%es\n"
         "\tmov %3, %%ax\n"
         "\tltr %%ax\n"
         :: "m"(gdt_ptr), "i"(GDT_KCODE64), "i"(GDT_KDATA64), "i"(GDT_KTSS) : "rax");
+}
 
+void dyngdt_activate_and_unlock() {
+    if(!spl_locked(&global_gdt_init_lock))
+        fatal("global gdt initialization lock not locked!\n");
+    dyngdt_activate((void*)vmem_resolve(spc_current(), (void*)GDT_VIRTUAL));
     vmem_unmap(spc_current(), (void*)GDT_VIRTUAL);
     spl_unlock(&global_gdt_init_lock);
 }

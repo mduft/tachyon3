@@ -116,6 +116,8 @@ thread_t* thr_switch(thread_t* target) {
         // to avoid having to check whether there was a running
         // thread, return the new thread as old one. This saves
         // the caller from having to check NULLs.
+        if(spc_current() != target->parent->space)
+            spc_switch(target->parent->space);
         return target;
     }
 
