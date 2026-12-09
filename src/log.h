@@ -41,15 +41,6 @@ typedef void (*log_writer_t)(char const* msg);
 #define NOT_IMPLEMENTED(x) { fatal("%s not implemented!\n", x); }
 
 /**
- * Initializes the logging subsystem. This gathers log writers from
- * the EXTP_LOG_WRITER extension point. This means every device that
- * is capable of writing the log (the screen, serial interface, etc.),
- * can define such an extension point, and will be added here with
- * the default logging level.
- */
-void log_init();
-
-/**
  * Add an additional output destination for the log subsystem.
  *
  * @param writer    the writer to add.

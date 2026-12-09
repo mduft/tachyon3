@@ -1,4 +1,4 @@
-/* Fixed-address Tachyon user executable, ABI version 1. */
+/* Fixed-address Tachyon user executable, ABI version 2. */
 OUTPUT_FORMAT("elf64-x86-64")
 ENTRY(umain)
 PHDRS {

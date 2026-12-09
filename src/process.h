@@ -9,6 +9,7 @@
 #include "spl.h"
 #include "heap.h"
 #include "stka.h"
+#include "ipc.h"
 
 /**
  * The descriptor of a process. Holds all relevant
@@ -20,6 +21,9 @@ typedef struct _tag_process_t {
     priority_t priority;    /**< the process' priority */
     spinlock_t lock;        /**< a process lock, locked whenever the process is modified */
     tid_t ctid;             /**< the current thread id counter - each new thread gets ctid++ */
+    uint32_t ipc_endpoints; /**< provisioned bootstrap IPC endpoints */
+    ipc_handle_t ipc_handles[IPC_HANDLE_COUNT];
+    uintptr_t ipc_generation;
     list_t* threads;        /**< the list of all currently alive threads */
     heap_t heap;            /**< the process' heap for it's address space */
     stack_allocator_t* stka;/**< heap to allocate stack space from */

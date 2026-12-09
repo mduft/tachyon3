@@ -17,6 +17,7 @@
 #define EXTP_SYSTIME        "sys.time"
 #define EXTP_VFS_INIT       "vfs.init"
 #define EXTP_CMD_LINE       "cmd.init"
+#define EXTP_IPC_SERVICE    "ipc.service"
 
 /**
  * Dummy extension point callback type. The real type depends

@@ -31,10 +31,16 @@ int main(void) {
     }
 
     uapi_word_t pid = uprocess_id();
-    uapi_word_t next = uuptime();
+    uapi_word_t next;
+    if(uuptime(&next) != IpcOk)
+        return 1;
     for(unsigned int i = 0; i < 4; ++i) {
         uapi_word_t now;
-        while((now = uuptime()) < next) {
+        for(;;) {
+            if(uuptime(&now) != IpcOk)
+                return 1;
+            if(now >= next)
+                break;
             for(unsigned int j = 0; j < 1000; ++j)
                 asm volatile("pause");
         }
@@ -45,7 +51,8 @@ int main(void) {
         p = append_number(p, now);
         p = append(p, "us\n");
         *p = 0;
-        ulog(message);
+        if(ulog(message) != IpcOk)
+            return 1;
         next = now + 1000000;
     }
     return 0;

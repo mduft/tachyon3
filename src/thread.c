@@ -18,6 +18,7 @@
 #include <log.h>
 #include "uapi.h"
 #include "syscall.h"
+#include "ipc.h"
 
 #ifdef TACHYON_TEST_BOOT
 #include "io.h"
@@ -43,7 +44,6 @@ thread_t* thr_create(process_t* parent, thread_start_t entry, thread_isolation_t
 
     if(!thr)
         return NULL;
-
     memset(thr, 0, sizeof(thread_t));
 
     thr->id = prc_next_tid(parent);
@@ -91,6 +91,8 @@ thread_t* thr_create(process_t* parent, thread_start_t entry, thread_isolation_t
 thread_t* thr_delete(thread_t* thr) {
     if(!thr)
         return NULL;
+    ipc_thread_cancel(thr);
+    sched_cancel_wait(thr);
     prc_remove_thread(thr->parent, thr);
     if(thr->context) {
         kheap_free(thr->context);
@@ -131,6 +133,8 @@ thread_t* thr_current() {
 }
 
 void thr_abort(thread_t* target) {
+    ipc_thread_cancel(target);
+    sched_cancel_wait(target);
     target->state = Aborting;
 
     error("thread %d in process %d aborted!\n", target->id, target->parent->id);
@@ -150,14 +154,22 @@ void thr_abort(thread_t* target) {
         abort();
     }
 
-    sched_schedule();
+    if(target == thr_current())
+        sched_schedule();
+    else
+        sched_terminate(target);
 }
 
 void thr_exit(thread_t* thread) {
+    ipc_thread_cancel(thread);
+    sched_cancel_wait(thread);
     trace("thread %d in process %d exiting normally\n", thread->id, thread->parent->id);
     thread->state = Exited;
 
-    sched_schedule();
+    if(thread == thr_current())
+        sched_schedule();
+    else
+        sched_terminate(thread);
 }
 
 void thr_exit_current() {

@@ -16,6 +16,8 @@
 #include "kheap.h"
 #include "sched.h"
 #include "syscall.h"
+#include "ipc.h"
+#include "string.h"
 #include "systime.h"
 #include "serial.h"
 #include "dyngdt.h"
@@ -67,11 +69,11 @@ static char const SECTION(SECT_USER_DATA) test_quit[] = "quitting...\n";
 static char const SECTION(SECT_USER_DATA) test_survived[] = "still here?!\n";
 void SECTION(SECT_USER_CODE) test_thr2(uapi_desc_t const* uapi) {
     for(int i = 0; i < 1000; ++i) {
-        uapi->syscall(SysLog, Info, (uintptr_t)test_hello);
+        uapi->log(Info, test_hello);
     }
-    uapi->syscall(SysLog, Info, (uintptr_t)test_quit);
+    uapi->log(Info, test_quit);
     uapi->syscall(SysThrExit, 0, 0);
-    uapi->syscall(SysLog, Error, (uintptr_t)test_survived);
+    uapi->log(Error, test_survived);
     return;
 }
 // -- TESTTEST
@@ -130,7 +132,7 @@ void boot() {
     intr_dump_idt();
 
     /* register system calls */
-    log_init();
+    ipc_init();
     thr_init();
     sched_init();
     sysc_register_info();
@@ -185,7 +187,11 @@ static void boot_next() {
 #ifdef TACHYON_TEST_BOOT
     boottest_start();
 #else
-    if(!app_start("hello.tapp") || !app_start("hello.tapp"))
+    char const* application = "ipc.tapp";
+    for(char const** argument = cmd_get(); *argument; ++argument)
+        if(strncmp(*argument, "-app=", 5) == 0)
+            application = *argument + 5;
+    if(!app_start(application) || !app_start(application))
         fatal("cannot launch initial application\n");
 #endif
     prc_enable_shutdown();

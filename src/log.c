@@ -2,14 +2,12 @@
  * This file is part of the 'tachyon' operating system. */
 
 #include "log.h"
-#include "extp.h"
 #include "string.h"
+#include "mem.h"
 #include "spl.h"
 #include "intr.h"
-#include "syscall.h"
-#include "vmem.h"
-#include "spc.h"
-#include "thread.h"
+#include "extp.h"
+#include "ipc.h"
 
 #define MAX_LOG_DESTINATIONS     32
 #define MAX_LOG_WRITE_BUFFER     1024       /*< max log buffer, ATTENTION, this creates a large stack frame!! */
@@ -30,9 +28,7 @@ typedef struct {
 } log_destination_t;
 
 /**
- * Holds all log destinations. Initially, none of the destinations
- * is set, but log_init() gathers all the extension points, and
- * fills this array
+ * Holds the registered log destinations.
  */
 static log_destination_t destinations[MAX_LOG_DESTINATIONS];
 
@@ -218,41 +214,6 @@ static void log_format_message(char* buf, size_t len, char const* fmt, va_list a
 
 }
 
-uintptr_t log_handle_write_syscall(syscall_t call, log_level_t level, char const* str) {
-    char message[512];
-    uintptr_t addr = (uintptr_t)str;
-    for(size_t i = 0; i < sizeof(message); ++i) {
-        if(addr + i < addr || ((i == 0 || ((addr + i) & 0xfff) == 0) &&
-                !vmem_user_readable(spc_current(), addr + i))) {
-            error("invalid user log pointer\n");
-            thr_abort(thr_current());
-            return (uintptr_t)-1;
-        }
-        message[i] = str[i];
-        if(!message[i]) {
-            log_write(level, "%s", message);
-            return 0;
-        }
-    }
-    error("user log message exceeds limit\n");
-    return (uintptr_t)-1;
-}
-
-bool log_syscall_handler(interrupt_t* state) {
-    switch(sysc_get_call(state)) {
-    case SysLog:
-        /* log_write signature is different from syscall handler! */
-        sysc_call(state, (syscall_handler_t)log_handle_write_syscall);
-        return true;
-    default:
-        return false;
-    }
-}
-
-void log_init() {
-    intr_add(SYSC_INTERRUPT, log_syscall_handler);
-}
-
 bool log_add_writer(log_writer_t writer, char const* descr) {
     for(register size_t idx = 0; idx < MAX_LOG_DESTINATIONS; ++idx) {
         if(!destinations[idx].writer) {
@@ -294,3 +255,30 @@ void log_write(log_level_t lvl, char const* fmt, ...) {
     intr_enable(true);
 }
 
+
+static ipc_status_t log_ipc_service(ipc_message_t* message) {
+    if(message->method != IpcLogWrite)
+        return IpcUnsupported;
+    if(message->value > Trace)
+        return IpcInvalidMessage;
+    for(size_t i = 0; i < message->length; ++i)
+        if(!message->data[i])
+            return IpcInvalidMessage;
+    char text[IPC_INLINE_MAX + 1];
+    memcpy(text, message->data, message->length);
+    text[message->length] = 0;
+    log_write((log_level_t)message->value, "%s", text);
+    return IpcOk;
+}
+
+static ipc_service_desc_t const log_ipc_desc = {
+    .endpoint = IpcEndpointLog,
+    .handler = log_ipc_service,
+    .bootstrap = true,
+};
+
+static ipc_service_desc_t const* log_ipc_extp(void) {
+    return &log_ipc_desc;
+}
+
+INSTALL_EXTENSION(EXTP_IPC_SERVICE, log_ipc_extp, "log")

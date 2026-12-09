@@ -7,7 +7,7 @@
 
 all: all-kernel all-tools all-libs all-apps
 
-.PHONY: all test test-hello test-fault test-reap test-bundle-fail test-boot-o2 test-matrix check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
+.PHONY: all test test-hello test-ipc test-fault test-reap test-bundle-fail test-boot-o2 test-matrix check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
 
 all-tools:
 	@for mf in $$(find $(SOURCEDIR)/tools/apps -name Makefile); do $(MAKE) -f $${mf}; done
@@ -27,13 +27,17 @@ include config/config.mk
 USER_BUILD := $(SOURCEDIR)/.build/user/$(ARCH)
 HELLO_ELF := $(USER_BUILD)/hello.elf
 HELLO_BUNDLE := $(USER_BUILD)/hello.tapp
+IPC_BUNDLE := $(USER_BUILD)/ipc.tapp
+.SECONDARY: $(HELLO_ELF) $(USER_BUILD)/ipc.elf
 USER_LIB := $(USER_BUILD)/libu.a
-all-apps: $(HELLO_BUNDLE)
+all-apps: $(HELLO_BUNDLE) $(IPC_BUNDLE)
 USER_FLAGS := -std=gnu99 -Wall -Wextra -Werror -ffreestanding -fno-pie -fno-stack-protector \
 	-fno-asynchronous-unwind-tables -mno-red-zone -mno-sse -I$(SOURCEDIR)/src -I$(SOURCEDIR)/libs/libu
--include $(USER_BUILD)/hello.d $(USER_BUILD)/umain.d
+-include $(USER_BUILD)/hello.d $(USER_BUILD)/ipc.d $(USER_BUILD)/umain.d
 
 $(USER_BUILD)/hello.o: apps/hello/hello.c libs/libu/libu.h
+$(USER_BUILD)/ipc.o: apps/ipc/ipc.c libs/libu/libu.h
+$(USER_BUILD)/hello.o $(USER_BUILD)/ipc.o:
 	@mkdir -p "$(dir $@)"
 	$(CC) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
 
@@ -44,11 +48,11 @@ $(USER_BUILD)/umain.o: libs/libu/umain.c libs/libu/libu.h
 $(USER_LIB): $(USER_BUILD)/umain.o
 	$(AR) rcs "$@" "$<"
 
-$(HELLO_ELF): $(USER_BUILD)/hello.o $(USER_LIB) config/user-x86_64.ld
+$(USER_BUILD)/%.elf: $(USER_BUILD)/%.o $(USER_LIB) config/user-x86_64.ld
 	$(LD) -T config/user-x86_64.ld -z max-page-size=0x1000 -u umain -o "$@" $(filter %.o %.a,$^)
 
-$(HELLO_BUNDLE): $(HELLO_ELF) tools/bundle.py
-	python3 tools/bundle.py hello "$<" "$@"
+$(USER_BUILD)/%.tapp: $(USER_BUILD)/%.elf tools/bundle.py
+	python3 tools/bundle.py "$*" "$<" "$@"
 
 HOST_CC ?= gcc
 # sanitizers are used when the host toolchain supports them.
@@ -60,7 +64,7 @@ BOOT_TEST_TIMEOUT ?= 30
 BOOT_TEST_ISO_TIMEOUT ?= 90
 QEMU ?= qemu-system-x86_64
 
-test: test-host test-layout test-runner test-boot test-iso test-hello test-fault test-reap test-bundle-fail test-boot-o2
+test: test-host test-layout test-runner test-boot test-iso test-hello test-ipc test-fault test-reap test-bundle-fail test-boot-o2
 
 # full local gate: tests, a normal (non-test) kernel build, lint, and the boot tests again under the
 # system QEMU when it differs from the toolchain one (catches QEMU version dependent behavior).
@@ -146,7 +150,18 @@ test-iso: all-kernel
 		"$(BOOT_TEST_ISO_TIMEOUT)" $(BOOT_TEST_MARKERS)
 
 test-hello: all-kernel
-	@python3 "$(SOURCEDIR)/tests/hello-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)"
+	@python3 "$(SOURCEDIR)/tests/apps-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" hello
+
+test-ipc: all-kernel
+	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \
+		KERNEL_CPPFLAGS="$(KERNEL_CPPFLAGS) -DTACHYON_TEST_BOOT" "$(BOOT_TEST_KERNEL).dbg"
+	@BOOT_APPEND="-boottest=channel" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_IPC_CREATOR TACHYON_TEST_IPC_PEER TACHYON_TEST_REAPED
+	@BOOT_APPEND="-boottest=channel-cancel" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_IPC_CANCELLED TACHYON_TEST_REAPED
+	@python3 "$(SOURCEDIR)/tests/apps-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" ipc
 
 # optimization is where toolchain upgrades tend to bite (section placement, inline asm constraints, UB).
 BOOT_TEST_O2_DIR := $(SOURCEDIR)/.build/test-boot-o2/$(ARCH)
@@ -157,6 +172,12 @@ test-boot-o2: all-kernel
 		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL)).dbg"
 	@bash $(SOURCEDIR)/tests/boot.sh "$(QEMU)" kernel "$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" \
 		"$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" $(BOOT_TEST_MARKERS)
+	@BOOT_APPEND="-boottest=channel" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_IPC_CREATOR TACHYON_TEST_IPC_PEER TACHYON_TEST_REAPED
+	@BOOT_APPEND="-boottest=channel-cancel" bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel \
+		"$(BOOT_TEST_O2_DIR)/$(notdir $(KERNEL))" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		TACHYON_TEST_IPC_CANCELLED TACHYON_TEST_REAPED
 
 # deliberate faults (see src/boottest.c): user mode misbehavior must only kill the offending thread,
 # kernel mode faults must abort the guest with a backtrace. one kernel, scenario selected via cmdline.
@@ -174,6 +195,8 @@ test-fault: all-kernel
 	run user-bad-syscall 33 'unhandled system call 99' TACHYON_TEST_USER_SYSCALL TACHYON_TEST_REAPED; \
 	run user-bad-pointer 33 '$(FAULT_ABORT)' TACHYON_TEST_REAPED; \
 	run user-kernel-pointer 33 '$(FAULT_ABORT)' TACHYON_TEST_REAPED; \
+	run user-readonly-ipc 33 'invalid IPC message pointer' '$(FAULT_ABORT)' TACHYON_TEST_REAPED; \
+	run user-ipc-payload 33 'invalid IPC message pointer' '$(FAULT_ABORT)' TACHYON_TEST_REAPED; \
 	run kernel-null 35 TACHYON_TEST_FAULT_BEGIN '$(FAULT_PGFLT)' 'thread [0-9]+ in process 0 aborted!'; \
 	run kernel-stack 35 TACHYON_TEST_FAULT_BEGIN 'thread [0-9]+ in process 0 aborted!'; \
 	run kernel-fatal 35 TACHYON_TEST_FAULT_BEGIN 'fatal: deliberate fatal error' 'tachyon aborted\.'
@@ -296,7 +319,7 @@ $(KERNEL).dbg: $(KERNEL)
 	@touch "$@"
 
 $(KERNEL).rd: all-tools all-apps
-	@$(RD) c $(KERNEL).rd README LICENSE $(HELLO_BUNDLE)
+	@$(RD) c $(KERNEL).rd README LICENSE $(HELLO_BUNDLE) $(IPC_BUNDLE)
 	@printf "ramdisk ready:\n"
 	@$(RD) t $(KERNEL).rd | while read line; do echo "  $$line"; done
 

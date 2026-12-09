@@ -32,6 +32,8 @@ Rules that protect the kernel from silent breakage. Details live in the code.
   COMMON) must be inside the range the kernel clears and the bootloader
   reserves. Change `config/*.ld` only together with `make test-layout`.
 - The kernel image must stay within what the multiboot header declares.
+- Map every page of the UAPI code/data sections; pointer strides must advance
+  by bytes, not by a page's worth of pointer elements.
 
 ## Early memory
 - The bootstrap physical-page bitmap size must always match the backing pool it
@@ -56,6 +58,11 @@ Rules that protect the kernel from silent breakage. Details live in the code.
   for interrupts. The scheduler prioritizes pending cleanup, then considers
   runnable priorities in descending order; higher-priority threads can starve
   lower priorities.
+- Wait registration and its condition check must run with interrupts disabled.
+  Wake only makes a thread runnable; blocking IPC resumes from the saved interrupt
+  frame, with no suspended kernel C stack or retained unchecked user pointer.
+- A fresh thread selected inside an interrupt must inherit interrupt-disable
+  nesting until the assembly return, so scheduler locks cannot re-enable interrupts.
 
 ## Tooling
 - Use the system `gdb` for QEMU sessions; the toolchain gdb cannot parse QEMU's

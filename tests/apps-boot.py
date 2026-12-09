@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the normal boot's two independent hello processes."""
+"""Verify two application bundles through the normal boot path."""
 
 import collections
 import os
@@ -11,8 +11,10 @@ import time
 
 
 def main():
-    qemu, kernel, ramdisk, timeout = sys.argv[1:]
-    with tempfile.TemporaryDirectory(prefix="tachyon-hello-") as directory:
+    qemu, kernel, ramdisk, timeout, application = sys.argv[1:]
+    if application not in ("hello", "ipc"):
+        raise ValueError("unknown application test")
+    with tempfile.TemporaryDirectory(prefix="tachyon-apps-") as directory:
         serial_path = os.path.join(directory, "serial.log")
         error_path = os.path.join(directory, "qemu.log")
         command = [
@@ -20,6 +22,7 @@ def main():
             "-smp", os.getenv("BOOT_SMP", "2"), "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial_path}", "-serial", "null", "-no-reboot",
             "-kernel", kernel, "-initrd", ramdisk,
+            "-append", f"-app={application}.tapp",
         ]
         with open(error_path, "w+", encoding="utf-8") as errors, \
                 subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=errors) as guest:
@@ -55,6 +58,12 @@ def main():
             try:
                 if re.search(r"fatal:|error:|tachyon aborted\.", serial):
                     raise ValueError("kernel or application reported an error")
+                if application == "ipc":
+                    matches = re.findall(r"^ipc (creator|peer) exchanged 64 messages\r?$", serial, re.MULTILINE)
+                    if sorted(matches) != ["creator", "peer"]:
+                        raise ValueError(f"expected one completed exchange per peer, got {matches}")
+                    print("Two-process IPC application test passed")
+                    return
                 matches = re.findall(r"^hello pid=(\d+) uptime=(\d+)us\r?$", serial, re.MULTILINE)
                 readings = collections.defaultdict(list)
                 for pid, stamp in matches:

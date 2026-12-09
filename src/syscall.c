@@ -7,14 +7,11 @@
 #include <log.h>
 #include <sched.h>
 #include <process.h>
-#include <systime.h>
 
 static uintptr_t sysc_info(syscall_t call, uintptr_t param0, uintptr_t param1) {
     switch(call) {
     case SysProcessId:
         return thr_current()->parent->id;
-    case SysUptime:
-        return systime();
     default:
         fatal("invalid information syscall\n");
     }
@@ -23,7 +20,6 @@ static uintptr_t sysc_info(syscall_t call, uintptr_t param0, uintptr_t param1) {
 static bool sysc_info_handler(interrupt_t* state) {
     switch(sysc_get_call(state)) {
     case SysProcessId:
-    case SysUptime:
         sysc_call(state, sysc_info);
         return true;
     default:

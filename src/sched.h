@@ -39,8 +39,7 @@ void sched_yield();
 void sched_start();
 
 /**
- * Register a thread with the scheduler. The thread must be in
- * a runable state!
+ * Register a runnable or waiting thread with the scheduler.
  *
  * @param thread    the thread to register.
  */
@@ -65,10 +64,12 @@ void sched_set_lifecycle(thread_t* thread);
 void sched_lifecycle_wait(void);
 
 /**
- * Makes a thread wait on a specified object id. object id
- * may be an arbitrary value. A call to sched_wake with the
- * same id will return all threads waiting on this id to a
- * runable state.
+ * Register a wait with interrupts disabled, in the same critical section
+ * as the condition check. This does not switch contexts: a blocking syscall
+ * must save its continuation and call sched_schedule before returning.
+ * Kernel threads must enter a scheduling interrupt, as lifecycle does;
+ * arbitrary C call stacks are not suspended.
+ * A call to sched_wake with the same id makes all matching waiters runnable.
  *
  * @param thread    the thread to block.
  * @param oid       the object-id to block on.
@@ -81,4 +82,12 @@ void sched_wait(thread_t* thread, uintptr_t oid);
  * @param oid       the object-id to wake threads for.
  */
 void sched_wake(uintptr_t oid);
+
+/** Unlink one waiter and make it runnable; does not switch contexts. */
+void sched_unblock(thread_t* thread);
+/** Remove a thread's wait registration before termination or deletion. */
+void sched_cancel_wait(thread_t* thread);
+
+/** Queue an already terminated, non-current thread for deferred cleanup. */
+void sched_terminate(thread_t* thread);
 

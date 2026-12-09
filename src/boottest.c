@@ -18,6 +18,7 @@
 #include "kheap.h"
 #include "vmem.h"
 #include "pmem.h"
+#include "ldsym.h"
 
 /*
  * Boot test scenarios. The harness (tests/boot.sh) judges the outcome by the
@@ -26,11 +27,15 @@
 
 typedef enum {
     ScenarioBasic,          /* user thread does a syscall and exits */
+    ScenarioChannel,        /* bounded FIFO, blocked send/receive, peer closure */
+    ScenarioChannelCancel,  /* another thread closes a blocked operation's handle */
     ScenarioUserNull,       /* user thread touches an unmapped page; must be killed, kernel survives */
     ScenarioUserKernelRead, /* user thread reads kernel memory; must be killed, kernel survives */
     ScenarioUserBadSyscall, /* unknown syscall number; must be rejected, kernel survives */
     ScenarioUserBadPointer, /* syscall with an invalid pointer; must kill the thread only */
     ScenarioUserKernelPointer, /* syscall cannot read supervisor memory */
+    ScenarioUserReadOnlyIpc, /* IPC replies must not write read-only memory */
+    ScenarioUserIpcPayload, /* IPC payload crosses into unmapped memory */
     ScenarioBundleFail,     /* missing or malformed initial application */
     ScenarioReapWait,       /* another thread is waiting in a live process */
     ScenarioReapFaultWait,  /* a fault must not destroy another waiting thread */
@@ -66,46 +71,225 @@ static char const SECTION(SECT_USER_DATA) msg_null[] = "error: user thread survi
 static char const SECTION(SECT_USER_DATA) msg_kernel[] = "error: user thread survived reading kernel memory\n";
 static char const SECTION(SECT_USER_DATA) msg_pointer[] = "error: user thread survived a bad syscall pointer\n";
 static char const SECTION(SECT_USER_DATA) msg_busy[] = "TACHYON_TEST_BUSY_DONE\n";
+static char const SECTION(SECT_USER_DATA) channel_name[] = "test.channel";
+static char const SECTION(SECT_USER_DATA) msg_channel_creator[] = "TACHYON_TEST_IPC_CREATOR\n";
+static char const SECTION(SECT_USER_DATA) msg_channel_peer[] = "TACHYON_TEST_IPC_PEER\n";
+static char const SECTION(SECT_USER_DATA) msg_channel_error[] = "error: IPC channel test failed\n";
+static char const SECTION(SECT_USER_DATA) msg_channel_cancelled[] = "TACHYON_TEST_IPC_CANCELLED\n";
+
+static void SECTION(SECT_USER_CODE) channel_request(ipc_open_t* request) {
+    request->version = IPC_MESSAGE_VERSION;
+    request->handle = 0;
+    for(size_t i = 0; i < sizeof(request->name); ++i)
+        request->name[i] = i < sizeof(channel_name) ? channel_name[i] : 0;
+}
+
+static void SECTION(SECT_USER_CODE) user_channel_creator(uapi_desc_t const* uapi) {
+    ipc_open_t request;
+    channel_request(&request);
+    if(uapi->syscall(SysIpcOpen, (uintptr_t)&request, 0) != IpcNotFound)
+        goto failed;
+    if(uapi->syscall(SysIpcCreate, (uintptr_t)&request, 0) != IpcOk)
+        goto failed;
+    uintptr_t handle = request.handle;
+    if(uapi->syscall(SysIpcCreate, (uintptr_t)&request, 0) != IpcAlreadyExists)
+        goto failed;
+    ipc_io_t io;
+    io.flags = IPC_NONBLOCK;
+    if(uapi->syscall(SysIpcRecv, handle, (uintptr_t)&io) != IpcWouldBlock)
+        goto failed;
+    io.message.version = IPC_MESSAGE_VERSION;
+    io.message.method = 17;
+    io.message.length = 1;
+    io.message.data[0] = 0x5a;
+    for(size_t i = 0; i < IPC_QUEUE_DEPTH; ++i) {
+        io.message.value = i;
+        if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcOk)
+            goto failed;
+    }
+    io.message.value = IPC_QUEUE_DEPTH;
+    if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcWouldBlock)
+        goto failed;
+    io.flags = 0;
+    if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcOk)
+        goto failed;
+    io.message.value = IPC_QUEUE_DEPTH + 1;
+    if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcOk ||
+       uapi->syscall(SysIpcRecv, handle, (uintptr_t)&io) != IpcOk ||
+       io.message.value != 99 ||
+       uapi->syscall(SysIpcRecv, handle, (uintptr_t)&io) != IpcPeerClosed)
+        goto failed;
+    if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcPeerClosed ||
+       uapi->syscall(SysIpcClose, handle, 0) != IpcOk ||
+       uapi->syscall(SysIpcRecv, handle, (uintptr_t)&io) != IpcInvalidEndpoint)
+        goto failed;
+    if(uapi->syscall(SysIpcCreate, (uintptr_t)&request, 0) != IpcOk ||
+       request.handle == handle ||
+       uapi->syscall(SysIpcClose, request.handle, 0) != IpcOk)
+        goto failed;
+    uapi->log(Info, msg_channel_creator);
+    return;
+failed:
+    uapi->log(Error, msg_channel_error);
+}
+
+static void SECTION(SECT_USER_CODE) user_channel_peer(uapi_desc_t const* uapi) {
+    ipc_open_t request;
+    channel_request(&request);
+    if(uapi->syscall(SysIpcOpen, (uintptr_t)&request, 0) != IpcOk)
+        goto failed;
+    uintptr_t handle = request.handle;
+    if(uapi->syscall(SysIpcOpen, (uintptr_t)&request, 0) != IpcBusy)
+        goto failed;
+    ipc_io_t io;
+    io.flags = 0;
+    for(size_t i = 0; i < IPC_QUEUE_DEPTH + 2; ++i)
+        if(uapi->syscall(SysIpcRecv, handle, (uintptr_t)&io) != IpcOk ||
+           io.message.value != i || io.message.method != 17 ||
+           io.message.length != 1 || io.message.data[0] != 0x5a)
+            goto failed;
+    io.message.value = 99;
+    if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcOk)
+        goto failed;
+    /* Process teardown, not an explicit close, must wake the blocked peer. */
+    uapi->log(Info, msg_channel_peer);
+    return;
+failed:
+    uapi->log(Error, msg_channel_error);
+}
+
+static void SECTION(SECT_USER_CODE) user_channel_cancelled(uapi_desc_t const* uapi) {
+    ipc_open_t request;
+    channel_request(&request);
+    if(uapi->syscall(SysIpcCreate, (uintptr_t)&request, 0) != IpcOk)
+        goto failed;
+    uintptr_t handle = request.handle;
+    ipc_io_t io;
+    io.flags = 0;
+    io.message.version = IPC_MESSAGE_VERSION;
+    io.message.method = 1;
+    io.message.length = 0;
+    io.message.value = handle;
+    if(uapi->syscall(SysIpcSend, handle, (uintptr_t)&io) != IpcOk ||
+       uapi->syscall(SysIpcRecv, handle, (uintptr_t)&io) != IpcCancelled ||
+       uapi->syscall(SysIpcClose, handle, 0) != IpcInvalidEndpoint)
+        goto failed;
+    uapi->log(Info, msg_channel_cancelled);
+    return;
+failed:
+    uapi->log(Error, msg_channel_error);
+}
+
+static void SECTION(SECT_USER_CODE) user_channel_canceller(uapi_desc_t const* uapi) {
+    ipc_open_t request;
+    channel_request(&request);
+    if(uapi->syscall(SysIpcOpen, (uintptr_t)&request, 0) != IpcOk)
+        goto failed;
+    ipc_io_t io;
+    io.flags = 0;
+    if(uapi->syscall(SysIpcRecv, request.handle, (uintptr_t)&io) != IpcOk ||
+       uapi->syscall(SysIpcClose, io.message.value, 0) != IpcOk ||
+       uapi->syscall(SysIpcClose, request.handle, 0) != IpcOk)
+        goto failed;
+    return;
+failed:
+    uapi->log(Error, msg_channel_error);
+}
 
 static void SECTION(SECT_USER_CODE) user_basic(uapi_desc_t const* uapi) {
-    uapi->syscall(SysLog, Info, (uintptr_t)msg_syscall);
-    uapi->syscall(SysLog, Info, (uintptr_t)msg_format);
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = IpcTimeUptime;
+    message.length = 0;
+    message.value = 0;
+    if(uapi->syscall(SysIpcCall, 99, (uintptr_t)&message) != IpcInvalidEndpoint ||
+       uapi->syscall(SysIpcCall, IpcEndpointTime, (uintptr_t)&message) != IpcOk)
+        uapi->log(Error, msg_pointer);
+    message.version = 0;
+    if(uapi->syscall(SysIpcCall, IpcEndpointTime, (uintptr_t)&message) != IpcInvalidMessage)
+        uapi->log(Error, msg_pointer);
+    message.version = IPC_MESSAGE_VERSION;
+    message.length = IPC_INLINE_MAX + 1;
+    if(uapi->syscall(SysIpcCall, IpcEndpointTime, (uintptr_t)&message) != IpcTooLarge)
+        uapi->log(Error, msg_pointer);
+    message.length = 0;
+    message.method = 99;
+    if(uapi->syscall(SysIpcCall, IpcEndpointTime, (uintptr_t)&message) != IpcUnsupported)
+        uapi->log(Error, msg_pointer);
+    message.method = IpcLogWrite;
+    message.value = Trace + 1;
+    if(uapi->syscall(SysIpcCall, IpcEndpointLog, (uintptr_t)&message) != IpcInvalidMessage)
+        uapi->log(Error, msg_pointer);
+    message.value = Info;
+    message.length = 1;
+    message.data[0] = 0;
+    if(uapi->syscall(SysIpcCall, IpcEndpointLog, (uintptr_t)&message) != IpcInvalidMessage)
+        uapi->log(Error, msg_pointer);
+    char large[IPC_INLINE_MAX + 2];
+    volatile char* large_bytes = large;
+    for(size_t i = 0; i < sizeof(large) - 1; ++i)
+        large_bytes[i] = 'x';
+    large_bytes[IPC_INLINE_MAX - 1] = '\n';
+    large_bytes[IPC_INLINE_MAX] = 0;
+    if(uapi->log(Trace, large) != IpcOk)
+        uapi->log(Error, msg_pointer);
+    large_bytes[IPC_INLINE_MAX] = 'x';
+    large_bytes[sizeof(large) - 1] = 0;
+    if(uapi->log(Trace, large) != IpcTooLarge)
+        uapi->log(Error, msg_pointer);
+    uapi->log(Info, msg_syscall);
+    uapi->log(Info, msg_format);
     uapi->syscall(SysThrExit, 0, 0);
-    uapi->syscall(SysLog, Error, (uintptr_t)msg_exit);
+    uapi->log(Error, msg_exit);
 }
 
 static void SECTION(SECT_USER_CODE) user_busy(uapi_desc_t const* uapi) {
     for(volatile unsigned long i = 0; i < 10000000; ++i)
         asm volatile("pause");
-    uapi->syscall(SysLog, Info, (uintptr_t)msg_busy);
+    uapi->log(Info, msg_busy);
 }
 
 static void SECTION(SECT_USER_CODE) user_null(uapi_desc_t const* uapi) {
     volatile uint8_t* volatile null_ptr = (volatile uint8_t*)0x10;
     *null_ptr = 1;
-    uapi->syscall(SysLog, Error, (uintptr_t)msg_null);
+    uapi->log(Error, msg_null);
 }
 
 static void SECTION(SECT_USER_CODE) user_kernel_read(uapi_desc_t const* uapi) {
     volatile uint8_t value = *(volatile uint8_t*)(uintptr_t)&boottest_start;
-    uapi->syscall(SysLog, Error, (uintptr_t)msg_kernel);
+    uapi->log(Error, msg_kernel);
     (void)value;
 }
 
 static void SECTION(SECT_USER_CODE) user_bad_syscall(uapi_desc_t const* uapi) {
     uapi->syscall((syscall_t)99, 0, 0);
-    uapi->syscall(SysLog, Info, (uintptr_t)msg_syscall);
+    uapi->log(Info, msg_syscall);
     uapi->syscall(SysThrExit, 0, 0);
 }
 
 static void SECTION(SECT_USER_CODE) user_bad_pointer(uapi_desc_t const* uapi) {
-    uapi->syscall(SysLog, Info, 0xdead0000);
-    uapi->syscall(SysLog, Error, (uintptr_t)msg_pointer);
+    uapi->syscall(SysIpcCall, IpcEndpointLog, 0xdead0000);
+    uapi->log(Error, msg_pointer);
 }
 
 static void SECTION(SECT_USER_CODE) user_kernel_pointer(uapi_desc_t const* uapi) {
-    uapi->syscall(SysLog, Info, (uintptr_t)&boottest_start);
-    uapi->syscall(SysLog, Error, (uintptr_t)msg_pointer);
+    uapi->syscall(SysIpcCall, IpcEndpointLog, (uintptr_t)&boottest_start);
+    uapi->log(Error, msg_pointer);
+}
+
+static void SECTION(SECT_USER_CODE) user_readonly_ipc(uapi_desc_t const* uapi) {
+    uapi->syscall(SysIpcCall, IpcEndpointTime, (uintptr_t)msg_syscall);
+    uapi->log(Error, msg_pointer);
+}
+
+static void SECTION(SECT_USER_CODE) user_ipc_payload(uapi_desc_t const* uapi) {
+    ipc_message_t* message = (ipc_message_t*)(SHEAP_END - __builtin_offsetof(ipc_message_t, data));
+    message->version = IPC_MESSAGE_VERSION;
+    message->method = IpcLogWrite;
+    message->length = 1;
+    message->value = Info;
+    uapi->syscall(SysIpcCall, IpcEndpointLog, (uintptr_t)message);
+    uapi->log(Error, msg_pointer);
 }
 
 static void kernel_null(uapi_desc_t const* uapi) {
@@ -143,6 +327,8 @@ static void boottest_start_marker(void) {
 static int expected_user_state(void) {
     switch(scenario) {
     case ScenarioBasic:
+    case ScenarioChannel:
+    case ScenarioChannelCancel:
     case ScenarioUserBadSyscall:
     case ScenarioReapWait:
     case ScenarioReapBusy:
@@ -152,6 +338,8 @@ static int expected_user_state(void) {
     case ScenarioUserKernelRead:
     case ScenarioUserBadPointer:
     case ScenarioUserKernelPointer:
+    case ScenarioUserReadOnlyIpc:
+    case ScenarioUserIpcPayload:
     case ScenarioReapFaultWait:
         return Aborting;
     default:
@@ -201,7 +389,7 @@ void boottest_lifecycle(void) {
         spc_delete(space);
         waiting_pages = pmem_info().alloc_pages;
         waiting_checked = true;
-        waiting_thread->state = Runnable;
+        sched_unblock(waiting_thread);
         waiting_thread = NULL;
     }
     if(scenario == ScenarioReapRepeat && user_reaped == 1 && prc_user_count() == 0) {
@@ -221,9 +409,10 @@ void boottest_lifecycle(void) {
 
 void boottest_shutdown(void) {
     bool waiting_scenario = scenario == ScenarioReapWait || scenario == ScenarioReapFaultWait;
-    size_t expected_threads = waiting_scenario ? 2 : 1;
+    size_t expected_threads = waiting_scenario || scenario == ScenarioChannelCancel ? 2 : 1;
     if(prc_user_count() != 0 || user_reaped != expected_threads ||
-       bundle_reaped != (scenario == ScenarioBasic ? 1 : scenario == ScenarioReapRepeat ? 4 : 0) ||
+       bundle_reaped != (scenario == ScenarioBasic || scenario == ScenarioChannel ? 1 :
+                         scenario == ScenarioReapRepeat ? 4 : 0) ||
        busy_reaped != (scenario == ScenarioReapBusy ? 1 : 0) ||
        (scenario == ScenarioReapBusy && !busy_checked) ||
        (waiting_scenario && (!waiting_checked || waiting_pages < pmem_info().alloc_pages + 3)))
@@ -239,11 +428,15 @@ void boottest_shutdown(void) {
 static scenario_t select_scenario(void) {
     static struct { char const* name; scenario_t id; } const names[] = {
         { "basic", ScenarioBasic },
+        { "channel", ScenarioChannel },
+        { "channel-cancel", ScenarioChannelCancel },
         { "user-null", ScenarioUserNull },
         { "user-kernel-read", ScenarioUserKernelRead },
         { "user-bad-syscall", ScenarioUserBadSyscall },
         { "user-bad-pointer", ScenarioUserBadPointer },
         { "user-kernel-pointer", ScenarioUserKernelPointer },
+        { "user-readonly-ipc", ScenarioUserReadOnlyIpc },
+        { "user-ipc-payload", ScenarioUserIpcPayload },
         { "bundle-fail", ScenarioBundleFail },
         { "reap-wait", ScenarioReapWait },
         { "reap-fault-wait", ScenarioReapFaultWait },
@@ -272,6 +465,30 @@ static scenario_t select_scenario(void) {
 void boottest_start(void) {
     scenario = select_scenario();
 
+    if(scenario == ScenarioChannel) {
+        process_t* creator = prc_new(spc_new(), PrioHighest);
+        process_t* peer = prc_new(spc_new(), PrioNormal);
+        thread_t* first = creator ? thr_create(creator, user_channel_creator, IsolationUser) : NULL;
+        thread_t* second = peer ? thr_create(peer, user_channel_peer, IsolationUser) : NULL;
+        if(!first || !second)
+            fatal("boot test: cannot create channel peers\n");
+        user_pid = creator->id;
+        bundle_pid = peer->id;
+        sched_add(first);
+        sched_add(second);
+        return;
+    }
+    if(scenario == ScenarioChannelCancel) {
+        process_t* process = prc_new(spc_new(), PrioNormal);
+        thread_t* first = process ? thr_create(process, user_channel_cancelled, IsolationUser) : NULL;
+        thread_t* second = process ? thr_create(process, user_channel_canceller, IsolationUser) : NULL;
+        if(!first || !second)
+            fatal("boot test: cannot create cancellation threads\n");
+        user_pid = process->id;
+        sched_add(first);
+        sched_add(second);
+        return;
+    }
     if(scenario == ScenarioBundleFail) {
         if(app_start("hello.tapp"))
             fatal("boot test: invalid bundle was accepted\n");
@@ -288,6 +505,10 @@ void boottest_start(void) {
         bundle_pid = bundle_thread->parent->id;
         if(list_size(bundle_thread->parent->threads) != 1)
             fatal("boot test: application thread not registered\n");
+        for(uintptr_t page = (uintptr_t)&_core_vma_user_code;
+            page < (uintptr_t)&_core_vma_user_ecode; page += 0x1000)
+            if(!vmem_user_readable(bundle_thread->parent->space, page))
+                fatal("boot test: UAPI code page missing from application\n");
 
         /* Grow the kernel heap after creating the application's address space. */
         volatile uint8_t* allocation = kheap_alloc(64 * 1024);
@@ -313,11 +534,15 @@ void boottest_start(void) {
 
     switch(scenario) {
     case ScenarioBasic:             user_entry = (thread_start_t)user_basic; break;
+    case ScenarioChannel:           break;
+    case ScenarioChannelCancel:     break;
     case ScenarioUserNull:          user_entry = (thread_start_t)user_null; break;
     case ScenarioUserKernelRead:    user_entry = (thread_start_t)user_kernel_read; break;
     case ScenarioUserBadSyscall:    user_entry = (thread_start_t)user_bad_syscall; break;
     case ScenarioUserBadPointer:    user_entry = (thread_start_t)user_bad_pointer; break;
     case ScenarioUserKernelPointer: user_entry = (thread_start_t)user_kernel_pointer; break;
+    case ScenarioUserReadOnlyIpc:   user_entry = (thread_start_t)user_readonly_ipc; break;
+    case ScenarioUserIpcPayload:    user_entry = (thread_start_t)user_ipc_payload; break;
     case ScenarioReapWait:          user_entry = (thread_start_t)user_basic; break;
     case ScenarioReapFaultWait:     user_entry = (thread_start_t)user_null; break;
     case ScenarioReapBusy:          user_entry = (thread_start_t)user_basic; break;

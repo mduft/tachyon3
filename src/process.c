@@ -10,6 +10,7 @@
 #include "list.h"
 #include "spl.h"
 #include "heap.h"
+#include "ipc.h"
 
 #include <paging.h>
 
@@ -66,6 +67,7 @@ process_t* prc_new(spc_t space, priority_t priority) {
     }
 
     memset(prc, 0, sizeof(process_t));
+    ipc_process_init(prc);
 
     prc->space = space;
 
@@ -154,6 +156,7 @@ process_t* prc_destroy(process_t* prc) {
     if(list_size(prc->threads) > 0)
         fatal("trying to destroy process with threads!\n");
 
+    ipc_process_destroy(prc);
     stka_delete(prc->stka);
     heap_delete(&prc->heap);
 

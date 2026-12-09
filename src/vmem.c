@@ -103,7 +103,7 @@ phys_addr_t vmem_resolve(spc_t spc, void* virt) {
     return vmem_find_unmap(spc, virt, false);
 }
 
-bool vmem_user_readable(spc_t spc, uintptr_t virt) {
+static bool vmem_user_accessible(spc_t spc, uintptr_t virt, uintptr_t required) {
     if(virt >= 0x0000800000000000ULL)
         return false;
     static unsigned int const shifts[] = {39, 30, 21, 12};
@@ -112,12 +112,20 @@ bool vmem_user_readable(spc_t spc, uintptr_t virt) {
         uintptr_t* entries = vmem_mgmt_map(table);
         uintptr_t entry = entries[(virt >> shifts[i]) & 0x1ff];
         vmem_mgmt_unmap(entries);
-        if((entry & (PG_PRESENT | PG_USER)) != (PG_PRESENT | PG_USER))
+        if((entry & required) != required)
             return false;
         if(i > 0 && i < 3 && (entry & PG_LARGE))
             return false;
         table = entry & VM_ENTRY_FLAG_MASK;
     }
     return true;
+}
+
+bool vmem_user_readable(spc_t spc, uintptr_t virt) {
+    return vmem_user_accessible(spc, virt, PG_PRESENT | PG_USER);
+}
+
+bool vmem_user_writable(spc_t spc, uintptr_t virt) {
+    return vmem_user_accessible(spc, virt, PG_PRESENT | PG_USER | PG_WRITABLE);
 }
 

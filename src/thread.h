@@ -6,6 +6,7 @@
 #include "tachyon.h"
 #include "stka.h"
 #include "cpu.h"
+#include "uapi_abi.h"
 
 /**
  * Describes the different states a thread can be in.
@@ -81,6 +82,16 @@ typedef struct _tag_thread_t {
     uint8_t syscall;                    /**< indicates whether the thread is in a syscall */
     uint64_t preempt_at;                /**< absolute point in system time to interrupt thread at latest */
     struct _tag_thread_t* reap_next;    /**< deferred cleanup queue linkage */
+    struct _tag_thread_t* ready_next;
+    struct _tag_thread_t* ready_prev;
+    bool ready_queued;
+    struct _tag_thread_t* wait_next;
+    uintptr_t wait_object;
+    bool wait_queued;
+    syscall_t ipc_operation;
+    uintptr_t ipc_handle;
+    uintptr_t ipc_buffer;
+    ipc_message_t ipc_message;          /**< bounded snapshot for a blocked send */
 } thread_t;
 
 /* forward for thread start */

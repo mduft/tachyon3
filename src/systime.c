@@ -4,6 +4,7 @@
 #include "systime.h"
 #include "extp.h"
 #include "log.h"
+#include "ipc.h"
 
 static systime_desc_t const* the_timesource = NULL;
 
@@ -39,3 +40,24 @@ void systime_stall(uint64_t us) {
 
     while(systime() < end);
 }
+
+static ipc_status_t systime_ipc_service(ipc_message_t* message) {
+    if(message->method != IpcTimeUptime)
+        return IpcUnsupported;
+    if(message->length != 0)
+        return IpcInvalidMessage;
+    message->value = systime();
+    return IpcOk;
+}
+
+static ipc_service_desc_t const systime_ipc_desc = {
+    .endpoint = IpcEndpointTime,
+    .handler = systime_ipc_service,
+    .bootstrap = true,
+};
+
+static ipc_service_desc_t const* systime_ipc_extp(void) {
+    return &systime_ipc_desc;
+}
+
+INSTALL_EXTENSION(EXTP_IPC_SERVICE, systime_ipc_extp, "time")

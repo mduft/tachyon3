@@ -63,14 +63,20 @@ will create the documentation in the .doc subdirectory.
 Applications:
 =============
 
-The initial application is built as `.build/user/x86_64/hello.elf`, wrapped
-in `hello.tapp`, and included in the Multiboot ramdisk. Both direct QEMU and
-GRUB ISO boots load and start two independent instances in separate user
-address spaces. Each prints its process ID and uptime in microseconds once
-per second for four lines, then exits. The instances busy-wait between
-messages so their interleaved output demonstrates preemptive scheduling; this
-is not a sleep API. Run `make qemu` to watch the screen, or inspect
-`.build/x86_64/serial-qemu.log` for the serial output. The freestanding
+The default application is built as `.build/user/x86_64/ipc.elf`, wrapped
+in `ipc.tapp`, and included in the Multiboot ramdisk. Both direct QEMU and
+GRUB ISO boots start two independent instances in separate user address
+spaces. They establish a named channel, exchange 64 requests and replies,
+print a completion line each, and exit. The rendezvous name and protocol
+live in the application, not the kernel.
+
+The kernel argument `-app=<bundle-name>` selects another bundle for both
+instances. `-app=hello.tapp` runs the original timing demo: each process prints
+its ID and uptime in microseconds once per second for four lines, then exits.
+It busy-waits between messages; this is not a sleep API. `make test-ipc` checks
+the communicating bundles and channel semantics; `make test-hello` checks the
+timing demo. Inspect `.build/x86_64/serial-qemu.log` for normal boot output.
+The freestanding
 `libu.a` is linked into the executable; no Linux ABI, dynamic
 linker, host libc, or shared application library is required.
 
@@ -81,14 +87,54 @@ version, image offset, image size), then a 32-byte NUL-terminated name.
 not the bundle format. This first format has no assets, private shared
 libraries, capability declarations, signatures, or module support.
 
-ABI version 1 uses `src/uapi_abi.h` and an x86-64 System V function-call
+ABI version 2 uses `src/uapi_abi.h` and an x86-64 System V function-call
 convention. The ELF entry is a function taking a pointer to a read-only UAPI
 descriptor; the kernel trampoline calls it and exits the thread when it
 returns. `libu` supplies `umain`, calls `main(void)`, and provides `ulog`.
-`uprocess_id` returns the process ID and `uuptime` returns uptime in
-microseconds. There are no arguments, environment, or exit status yet.
-`SysLog` accepts a NUL-terminated user string of at most 511 bytes and treats
-it as data, not a format string.
+`uprocess_id` returns the process ID; `uuptime` writes uptime in microseconds
+and returns an IPC status. `ulog` also returns an IPC status. There are no
+arguments, environment, or exit status yet.
+
+`SysIpcCall` sends a versioned, bounded message to a provisioned kernel
+endpoint and returns a status. Every process initially has log and uptime
+endpoints (`IpcEndpointLog` and `IpcEndpointTime`). The log service accepts
+up to 511 non-NUL bytes and treats them as data, not a format string. The
+message header must be writable and its payload readable by the calling
+process; invalid initial pointers abort only that thread.
+The bootstrap handles are currently fixed per-process grants, not a general
+capability table. Kernel subsystems contribute services through the
+`EXTP_IPC_SERVICE` extension point (see `ipc_service_desc_t` in `src/ipc.h`);
+endpoint IDs are fixed ABI values and duplicates are fatal at boot.
+
+`uipc_create` publishes one end of a named bidirectional channel; `uipc_open`
+claims its other end. Names are bounded to 63 bytes. There is one peer per
+channel, not a multi-client listener. Open returns `IpcNotFound` before creation
+and `IpcBusy` once the peer end has been claimed. Each process has 16 channel
+handle slots; the system permits 32 live channels. Handles contain a generation
+and are resolved only in the calling process. Closing the creator withdraws
+the name, allowing a new channel with that name without reconnecting old handles.
+Names currently grant access to any process that knows them; they are bootstrap
+rendezvous, not production authorization or a discovery service.
+
+`uipc_send` and `uipc_recv` use bounded FIFO queues of eight messages per
+direction, each with up to 511 payload bytes. Set `IPC_NONBLOCK` for
+`IpcWouldBlock`; otherwise full/empty queues park the calling thread without
+polling. A blocked send owns a kernel snapshot; a blocked receive copies into
+the saved user buffer only after switching back to its address space. The
+buffer must remain mapped and writable until completion; failed revalidation
+returns `IpcInvalidMessage` without consuming a message. Close cancels pending
+operations on that handle with `IpcCancelled`, and wakes the peer. Receivers
+drain accepted messages before `IpcPeerClosed`; sends fail after peer closure.
+Process teardown closes all handles and releases channel storage. No allocation
+occurs in queue transfer or scheduler ready/wait transitions.
+
+The scheduler separates intrusive priority-ready queues from wait registrations.
+Condition checks and registration are serialized with interrupts disabled on
+the BSP; wake makes a thread runnable, and saved IPC state completes at interrupt
+return, not by retaining a kernel C stack. This is not SMP scheduling. Messages
+may implement application request/reply or one-way events, but combined calls,
+wait-any/subscriptions, callback dispatch, handle transfer, and shared-memory
+attachments are not implemented yet.
 
 `config/user-x86_64.ld` places static ET_EXEC load segments in the reserved
 range `[0x400000, 0x4000000)`; heap, stack and UAPI have separate ranges.
@@ -120,6 +166,7 @@ Do not run it automatically just to execute the checks.
     make test-boot      # build and run a separate test kernel in headless QEMU
     make test-iso       # same boot test through a GRUB ISO
     make test-hello     # normal boot: two app instances, timing and interleaving
+    make test-ipc       # channel blocking/closure/cancellation and real bundle exchange
     make test-fault     # deliberate user/kernel faults (-boottest=<scenario>)
     make test-reap      # reaping, waiting/busy threads and repeated process cleanup
     make test-bundle-fail # missing and malformed bundle boot paths
@@ -142,7 +189,7 @@ normal kernel's build flags. The test only passes when a scheduled kernel
 test thread emits its success marker, QEMU exits with the expected status,
 and no kernel errors were logged. Timeouts, errors, early exits and missing
 markers fail. Failure logs are retained in the printed temporary directory.
-The boot and ISO tests require a marker from the packaged application and
+The boot and ISO tests require a marker from the packaged hello application and
 verify that its thread exits.
 
 For headless debugging, first build the test kernel with make test-boot
