@@ -229,6 +229,10 @@ void* heap_alloc(heap_t* heap, size_t bytes) {
         if(!HEAP_BL_HAS_NEXT(heap, block)) {
             /* no more room, allocate another page, and try again */
             register size_t sz = HEAP_BL_B2DATASZ(*block);
+            bool append = (*block & HEAP_PRESENT) != 0;
+            /* An allocated tail must remain intact when adding a new block. */
+            if(append)
+                block = (heap_block_t*)heap->state.vmem_mark;
             register size_t pcnt = ALIGN_UP(HEAP_BL_DATASZ2SZ(bytes), PAGE_SIZE_4K) / PAGE_SIZE_4K;
 
             for(register size_t i = 0; i < pcnt; ++i) {
@@ -242,10 +246,12 @@ void* heap_alloc(heap_t* heap, size_t bytes) {
 
                 if(!vmem_map(heap->space, phys, target, heap->pg_fl)) {
                     error("failed to allocate more room for the kernel heap!\n");
+                    pmem_free(phys, PAGE_SIZE_4K);
                     return NULL;
                 } else {
                     heap->state.vmem_mark += PAGE_SIZE_4K;
-                    HEAP_BL_SET(block, sz + (PAGE_SIZE_4K * (i + 1)), 0);
+                    size_t grown = PAGE_SIZE_4K * (i + 1);
+                    HEAP_BL_SET(block, append ? HEAP_BL_SZ2DATASZ(grown) : sz + grown, 0);
 
                     if((heap->pg_fl & PG_GLOBAL) && heap->start != KHEAP_START)
                         vmem_mgmt_add_global_mapping(phys, target, heap->pg_fl);

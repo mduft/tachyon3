@@ -173,6 +173,49 @@ static int test_realloc(void) {
     return 0;
 }
 
+static int test_growth_after_full_realloc(void) {
+    CHECK(heap_setup() == 0);
+
+    uint8_t* a = heap_alloc(&heap, 16);
+    CHECK(a);
+    a = heap_realloc(&heap, a, 4064);
+    CHECK(a);
+    memset(a, 0x5a, 4064);
+
+    uint8_t* b = heap_alloc(&heap, 32);
+    CHECK(b && b >= a + 4064);
+    for(size_t i = 0; i < 4064; ++i)
+        CHECK(a[i] == 0x5a);
+    CHECK(heap.state.block_count == 2);
+    heap_free(&heap, b);
+    heap_free(&heap, a);
+    CHECK(heap.state.block_count == 0 && heap.state.used_bytes == 0);
+    return 0;
+}
+
+static int test_growth_mapping_failure(void) {
+    CHECK(heap_setup() == 0);
+    uint8_t* a = heap_alloc(&heap, 16);
+    CHECK(a);
+    a = heap_realloc(&heap, a, 4064);
+    CHECK(a);
+    memset(a, 0x5a, 4064);
+
+    size_t before = freed_pages;
+    map_fail = true;
+    void* b = heap_alloc(&heap, 32);
+    map_fail = false;
+    CHECK(!b && freed_pages == before + 1);
+    for(size_t i = 0; i < 4064; ++i)
+        CHECK(a[i] == 0x5a);
+    b = heap_alloc(&heap, 32);
+    CHECK(b && (uint8_t*)b >= a + 4064);
+    heap_free(&heap, b);
+    heap_free(&heap, a);
+    CHECK(heap.state.block_count == 0 && heap.state.used_bytes == 0);
+    return 0;
+}
+
 static int test_invalid_free(void) {
     CHECK(heap_setup() == 0);
     uint8_t* a = heap_alloc(&heap, 64);
@@ -238,8 +281,9 @@ static int test_stress(void) {
 }
 
 int main(void) {
-    if(test_basic() || test_growth() || test_zero_size() || test_out_of_memory() || test_initial_mapping_failure() || test_realloc() ||
-       test_invalid_free() || test_stress())
+    if(test_basic() || test_growth() || test_zero_size() || test_out_of_memory() ||
+       test_initial_mapping_failure() || test_realloc() || test_growth_after_full_realloc() ||
+       test_growth_mapping_failure() || test_invalid_free() || test_stress())
         return 1;
     printf("Host heap tests passed\n");
     return 0;

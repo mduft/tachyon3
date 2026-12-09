@@ -21,6 +21,8 @@ heap_t kheap;
 
 void* heap_alloc(heap_t* heap, size_t size) { return malloc(size); }
 void heap_free(heap_t* heap, void* ptr) { free(ptr); }
+void* kheap_alloc(size_t size) { return heap_alloc(&kheap, size); }
+void kheap_free(void* ptr) { heap_free(&kheap, ptr); }
 void kheap_init() {}
 void spl_init(spinlock_t* lock) {}
 void spl_lock(spinlock_t* lock) {}

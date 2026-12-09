@@ -21,6 +21,9 @@ void heap_free(heap_t* heap, void* ptr) {
     free(ptr);
 }
 
+void* kheap_alloc(size_t size) { return heap_alloc(&kheap, size); }
+void kheap_free(void* ptr) { heap_free(&kheap, ptr); }
+
 uint64_t systime() {
     return 0;
 }

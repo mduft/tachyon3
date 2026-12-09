@@ -115,6 +115,12 @@ $(HOST_HEAP_TEST): tests/host-heap.c src/heap.c src/mem.c $(wildcard src/*.h)
 	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
 		$(HOST_SANITIZE) tests/host-heap.c src/heap.c src/mem.c -o "$@"
 
+HOST_KHEAP_TEST := $(SOURCEDIR)/.build/tests/host-kheap-tests
+$(HOST_KHEAP_TEST): tests/host-kheap.c src/kheap.c src/mem.c $(wildcard src/*.h)
+	@mkdir -p "$(dir $@)"
+	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
+		$(HOST_SANITIZE) tests/host-kheap.c src/kheap.c src/mem.c -o "$@"
+
 HOST_PMEM_TEST := $(SOURCEDIR)/.build/tests/host-pmem-tests
 $(HOST_PMEM_TEST): tests/host-pmem.c src/pmem.c src/bmap.c src/mem.c $(wildcard src/*.h)
 	@mkdir -p "$(dir $@)"
@@ -128,9 +134,10 @@ $(HOST_IMAGE_TEST): tests/host-image.c src/image.c src/rd_image.c src/mem.c src/
 	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
 		$(HOST_SANITIZE) tests/host-image.c src/image.c src/rd_image.c src/mem.c src/string.c -o "$@"
 
-test-host: $(HOST_TEST) $(HOST_HEAP_TEST) $(HOST_PMEM_TEST) $(HOST_IMAGE_TEST)
+test-host: $(HOST_TEST) $(HOST_HEAP_TEST) $(HOST_KHEAP_TEST) $(HOST_PMEM_TEST) $(HOST_IMAGE_TEST)
 	@"$(HOST_TEST)"
 	@"$(HOST_HEAP_TEST)"
+	@"$(HOST_KHEAP_TEST)"
 	@"$(HOST_PMEM_TEST)"
 	@"$(HOST_IMAGE_TEST)"
 
