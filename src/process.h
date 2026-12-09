@@ -65,6 +65,8 @@ bool prc_begin_shutdown(void);
 
 /** Number of processes other than the kernel, including those being created or destroyed. */
 size_t prc_user_count(void);
+/** Wait until no other user process remains; interrupts must be disabled. */
+bool prc_wait_others(void);
 
 /**
  * Retrieves the next valid thread-id for the given

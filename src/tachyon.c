@@ -187,12 +187,12 @@ static void boot_next() {
 #ifdef TACHYON_TEST_BOOT
     boottest_start();
 #else
-    char const* application = "ipc.tapp";
+    char const* application = "init.tapp";
     for(char const** argument = cmd_get(); *argument; ++argument)
-        if(strncmp(*argument, "-app=", 5) == 0)
-            application = *argument + 5;
-    if(!app_start(application) || !app_start(application))
-        fatal("cannot launch initial application\n");
+        if(strncmp(*argument, "-init=", 6) == 0)
+            application = *argument + 6;
+    if(!app_start_init(application))
+        fatal("cannot launch init application\n");
 #endif
     prc_enable_shutdown();
     locals.init->state = Exited;

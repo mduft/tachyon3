@@ -11,6 +11,8 @@
 #include "spl.h"
 #include "heap.h"
 #include "ipc.h"
+#include "intr.h"
+#include "sched.h"
 
 #include <paging.h>
 
@@ -52,6 +54,15 @@ bool prc_begin_shutdown(void) {
 size_t prc_user_count(void) {
     size_t count = __atomic_load_n(&process_count, __ATOMIC_SEQ_CST) & ~PRC_SHUTDOWN;
     return count ? count - 1 : 0;
+}
+
+bool prc_wait_others(void) {
+    if(intr_state())
+        fatal("process wait requires interrupts disabled\n");
+    if(prc_user_count() <= 1)
+        return false;
+    sched_wait(thr_current(), (uintptr_t)&process_count);
+    return true;
 }
 
 process_t* prc_new(spc_t space, priority_t priority) {
@@ -140,7 +151,10 @@ fail:
     }
 
     error("failed to create process!\n");
+    intr_disable();
     __atomic_sub_fetch(&process_count, 1, __ATOMIC_SEQ_CST);
+    sched_wake((uintptr_t)&process_count);
+    intr_enable(true);
 
     return NULL;
 }
@@ -164,7 +178,10 @@ process_t* prc_destroy(process_t* prc) {
     list_delete(prc->threads);
     spl_unlock(&prc->lock);
     kheap_free(prc);
+    intr_disable();
     __atomic_sub_fetch(&process_count, 1, __ATOMIC_SEQ_CST);
+    sched_wake((uintptr_t)&process_count);
+    intr_enable(true);
 
     return NULL;
 }

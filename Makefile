@@ -7,7 +7,7 @@
 
 all: all-kernel all-tools all-libs all-apps
 
-.PHONY: all test test-hello test-ipc test-fault test-reap test-bundle-fail test-boot-o2 test-matrix check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
+.PHONY: all test test-hello test-ipc test-start test-fault test-reap test-bundle-fail test-boot-o2 test-matrix check test-host test-layout test-runner test-boot test-iso hooks doctor lint debug-headless
 
 all-tools:
 	@for mf in $$(find $(SOURCEDIR)/tools/apps -name Makefile); do $(MAKE) -f $${mf}; done
@@ -28,16 +28,23 @@ USER_BUILD := $(SOURCEDIR)/.build/user/$(ARCH)
 HELLO_ELF := $(USER_BUILD)/hello.elf
 HELLO_BUNDLE := $(USER_BUILD)/hello.tapp
 IPC_BUNDLE := $(USER_BUILD)/ipc.tapp
-.SECONDARY: $(HELLO_ELF) $(USER_BUILD)/ipc.elf
+INIT_BUNDLE := $(USER_BUILD)/init.tapp
+HELLO_INIT_BUNDLE := $(USER_BUILD)/hello-init.tapp
+.SECONDARY: $(HELLO_ELF) $(USER_BUILD)/ipc.elf $(USER_BUILD)/init.elf $(USER_BUILD)/hello-init.elf
 USER_LIB := $(USER_BUILD)/libu.a
-all-apps: $(HELLO_BUNDLE) $(IPC_BUNDLE)
+all-apps: $(HELLO_BUNDLE) $(IPC_BUNDLE) $(INIT_BUNDLE) $(HELLO_INIT_BUNDLE)
 USER_FLAGS := -std=gnu99 -Wall -Wextra -Werror -ffreestanding -fno-pie -fno-stack-protector \
 	-fno-asynchronous-unwind-tables -mno-red-zone -mno-sse -I$(SOURCEDIR)/src -I$(SOURCEDIR)/libs/libu
--include $(USER_BUILD)/hello.d $(USER_BUILD)/ipc.d $(USER_BUILD)/umain.d
+-include $(USER_BUILD)/hello.d $(USER_BUILD)/ipc.d $(USER_BUILD)/init.d $(USER_BUILD)/hello-init.d $(USER_BUILD)/start-init.d $(USER_BUILD)/start-child.d $(USER_BUILD)/umain.d
 
 $(USER_BUILD)/hello.o: apps/hello/hello.c libs/libu/libu.h
 $(USER_BUILD)/ipc.o: apps/ipc/ipc.c libs/libu/libu.h
-$(USER_BUILD)/hello.o $(USER_BUILD)/ipc.o:
+$(USER_BUILD)/init.o: apps/init/init.c libs/libu/libu.h
+$(USER_BUILD)/hello-init.o: apps/init/init.c libs/libu/libu.h
+$(USER_BUILD)/hello-init.o: USER_FLAGS += -DINIT_APPLICATION='"hello.tapp"'
+$(USER_BUILD)/start-init.o: tests/start-init.c libs/libu/libu.h
+$(USER_BUILD)/start-child.o: tests/start-child.c libs/libu/libu.h
+$(USER_BUILD)/hello.o $(USER_BUILD)/ipc.o $(USER_BUILD)/init.o $(USER_BUILD)/hello-init.o $(USER_BUILD)/start-init.o $(USER_BUILD)/start-child.o:
 	@mkdir -p "$(dir $@)"
 	$(CC) $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
 
@@ -64,7 +71,7 @@ BOOT_TEST_TIMEOUT ?= 30
 BOOT_TEST_ISO_TIMEOUT ?= 90
 QEMU ?= qemu-system-x86_64
 
-test: test-host test-layout test-runner test-boot test-iso test-hello test-ipc test-fault test-reap test-bundle-fail test-boot-o2
+test: test-host test-layout test-runner test-boot test-iso test-hello test-ipc test-start test-fault test-reap test-bundle-fail test-boot-o2
 
 # full local gate: tests, a normal (non-test) kernel build, lint, and the boot tests again under the
 # system QEMU when it differs from the toolchain one (catches QEMU version dependent behavior).
@@ -162,6 +169,14 @@ test-ipc: all-kernel
 		"$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
 		TACHYON_TEST_IPC_CANCELLED TACHYON_TEST_REAPED
 	@python3 "$(SOURCEDIR)/tests/apps-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" ipc
+
+test-start: all-kernel $(USER_BUILD)/start-init.tapp $(USER_BUILD)/start-child.tapp
+	@mkdir -p "$(BOOT_TEST_DIR)/start-test"
+	@printf 'invalid bundle' > "$(BOOT_TEST_DIR)/start-test/bad.tapp"
+	@$(RD) c "$(BOOT_TEST_DIR)/start-test/start.rd" "$(USER_BUILD)/start-init.tapp" \
+		"$(USER_BUILD)/start-child.tapp" "$(BOOT_TEST_DIR)/start-test/bad.tapp"
+	@python3 "$(SOURCEDIR)/tests/apps-boot.py" "$(QEMU)" "$(KERNEL)" \
+		"$(BOOT_TEST_DIR)/start-test/start.rd" "$(BOOT_TEST_TIMEOUT)" start
 
 # optimization is where toolchain upgrades tend to bite (section placement, inline asm constraints, UB).
 BOOT_TEST_O2_DIR := $(SOURCEDIR)/.build/test-boot-o2/$(ARCH)
@@ -319,7 +334,7 @@ $(KERNEL).dbg: $(KERNEL)
 	@touch "$@"
 
 $(KERNEL).rd: all-tools all-apps
-	@$(RD) c $(KERNEL).rd README LICENSE $(HELLO_BUNDLE) $(IPC_BUNDLE)
+	@$(RD) c $(KERNEL).rd README LICENSE $(HELLO_BUNDLE) $(IPC_BUNDLE) $(INIT_BUNDLE) $(HELLO_INIT_BUNDLE)
 	@printf "ramdisk ready:\n"
 	@$(RD) t $(KERNEL).rd | while read line; do echo "  $$line"; done
 

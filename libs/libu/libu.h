@@ -9,6 +9,10 @@ ipc_status_t ulog(char const* message);
 uapi_word_t uprocess_id(void);
 /** Microseconds elapsed according to the kernel's uptime clock. */
 ipc_status_t uuptime(uapi_word_t* result);
+/** Start a bundle; available only to processes granted the process endpoint. */
+ipc_status_t uprocess_start(char const* name, uapi_word_t* pid);
+/** Wait until no other user process remains. */
+ipc_status_t uprocess_wait_others(void);
 
 /** Names are bootstrap rendezvous, not an authorization mechanism. */
 ipc_status_t uipc_create(char const* name, uapi_word_t* handle);

@@ -12,7 +12,7 @@ import time
 
 def main():
     qemu, kernel, ramdisk, timeout, application = sys.argv[1:]
-    if application not in ("hello", "ipc"):
+    if application not in ("hello", "ipc", "start"):
         raise ValueError("unknown application test")
     with tempfile.TemporaryDirectory(prefix="tachyon-apps-") as directory:
         serial_path = os.path.join(directory, "serial.log")
@@ -22,7 +22,7 @@ def main():
             "-smp", os.getenv("BOOT_SMP", "2"), "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial_path}", "-serial", "null", "-no-reboot",
             "-kernel", kernel, "-initrd", ramdisk,
-            "-append", f"-app={application}.tapp",
+            "-append", f"-init={dict(hello='hello-init', ipc='init', start='start-init')[application]}.tapp",
         ]
         with open(error_path, "w+", encoding="utf-8") as errors, \
                 subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=errors) as guest:
@@ -58,6 +58,14 @@ def main():
             try:
                 if re.search(r"fatal:|error:|tachyon aborted\.", serial):
                     raise ValueError("kernel or application reported an error")
+                if application == "start":
+                    markers = re.findall(r"^start test: (init waiting|child denied process service|init finished waiting)\r?$",
+                                         serial, re.MULTILINE)
+                    if markers != ["init waiting", "child denied process service", "child denied process service",
+                                   "init finished waiting"]:
+                        raise ValueError(f"unexpected process service results: {markers}")
+                    print("Init process service test passed")
+                    return
                 if application == "ipc":
                     matches = re.findall(r"^ipc (creator|peer) exchanged 64 messages\r?$", serial, re.MULTILINE)
                     if sorted(matches) != ["creator", "peer"]:
@@ -68,8 +76,8 @@ def main():
                 readings = collections.defaultdict(list)
                 for pid, stamp in matches:
                     readings[int(pid)].append(int(stamp))
-                if set(readings) != {1, 2} or any(len(times) != 4 for times in readings.values()):
-                    raise ValueError(f"expected four lines each for processes 1 and 2, got {dict(readings)}")
+                if len(readings) != 2 or any(len(times) != 4 for times in readings.values()):
+                    raise ValueError(f"expected four lines each for two processes, got {dict(readings)}")
                 if any(not 1000000 <= b - a <= 2500000
                        for times in readings.values() for a, b in zip(times, times[1:])):
                     raise ValueError(f"unexpected per-process logging interval: {dict(readings)}")

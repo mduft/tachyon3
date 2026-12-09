@@ -17,7 +17,7 @@ typedef ipc_status_t (*ipc_service_t)(ipc_message_t* message);
 /** Kernel IPC service, contributed through the EXTP_IPC_SERVICE extension point. */
 typedef struct {
     uint32_t endpoint;      /**< fixed ABI endpoint ID, unique and below IPC_ENDPOINT_LIMIT */
-    ipc_service_t handler;  /**< called with a validated, kernel-local message copy */
+    ipc_service_t handler;  /**< validated kernel copy; may park and return IpcWouldBlock */
     bool bootstrap;         /**< provisioned to every new process */
 } ipc_service_desc_t;
 
@@ -32,6 +32,7 @@ typedef struct {
 
 void ipc_init(void);
 void ipc_process_init(struct _tag_process_t* process);
+bool ipc_grant(struct _tag_process_t* process, unsigned int endpoint);
 void ipc_process_destroy(struct _tag_process_t* process);
 void ipc_thread_cancel(struct _tag_thread_t* thread);
 /** Complete a woken operation in the target address space, or park again. */

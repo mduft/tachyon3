@@ -61,6 +61,8 @@ Rules that protect the kernel from silent breakage. Details live in the code.
 - Wait registration and its condition check must run with interrupts disabled.
   Wake only makes a thread runnable; blocking IPC resumes from the saved interrupt
   frame, with no suspended kernel C stack or retained unchecked user pointer.
+- A blocking IPC service snapshots its message and revalidates the reply buffer
+  on resume; process-count changes wake waiters before interrupts are enabled.
 - A fresh thread selected inside an interrupt must inherit interrupt-disable
   nesting until the assembly return, so scheduler locks cannot re-enable interrupts.
 

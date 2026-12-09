@@ -41,6 +41,13 @@ void ipc_process_init(process_t* process) {
     process->ipc_endpoints = bootstrap_endpoints;
 }
 
+bool ipc_grant(process_t* process, unsigned int endpoint) {
+    if(!process || endpoint >= IPC_ENDPOINT_LIMIT || !services[endpoint])
+        return false;
+    process->ipc_endpoints |= 1u << endpoint;
+    return true;
+}
+
 static bool ipc_user_range(uintptr_t address, size_t length, bool writable) {
     if(!length)
         return true;
@@ -86,6 +93,16 @@ static uintptr_t ipc_call(syscall_t call, uintptr_t endpoint, uintptr_t address)
         memcpy(message.data, (void const*)(address + header_size), message.length);
     }
     ipc_status_t status = services[endpoint](&message);
+    thread_t* thread = thr_current();
+    if(thread->state == Waiting) {
+        if(status != IpcWouldBlock)
+            fatal("blocked IPC service returned unexpected status\n");
+        thread->ipc_operation = SysIpcCall;
+        thread->ipc_handle = endpoint;
+        thread->ipc_buffer = address;
+        memcpy(&thread->ipc_message, &message, header_size + message.length);
+        return status;
+    }
     if(status == IpcOk)
         memcpy((void*)address, &message, header_size);
     return status;
@@ -230,6 +247,25 @@ static ipc_status_t channel_io(thread_t* thread, bool send, uintptr_t handle, ui
 bool ipc_resume(thread_t* thread) {
     if(!thread->ipc_operation)
         return true;
+    if(thread->ipc_operation == SysIpcCall) {
+        size_t header_size = __builtin_offsetof(ipc_message_t, data);
+        ipc_status_t status;
+        if(!ipc_user_range(thread->ipc_buffer, header_size, true)) {
+            status = IpcInvalidMessage;
+        } else {
+            status = services[thread->ipc_handle](&thread->ipc_message);
+            if(thread->state == Waiting) {
+                if(status != IpcWouldBlock)
+                    fatal("blocked IPC service returned unexpected status\n");
+                return false;
+            }
+            if(status == IpcOk)
+                memcpy((void*)thread->ipc_buffer, &thread->ipc_message, header_size);
+        }
+        thread->ipc_operation = 0;
+        thread->context->state.rax = status;
+        return true;
+    }
     bool send = thread->ipc_operation == SysIpcSend;
     ipc_status_t status = channel_transfer(thread, send);
     if(status == IpcWouldBlock) {
@@ -292,6 +328,8 @@ static bool ipc_syscall_handler(interrupt_t* state) {
     syscall_t call = sysc_get_call(state);
     if(call == SysIpcCall) {
         sysc_call(state, ipc_call);
+        if(state->ctx->thread->ipc_operation)
+            sched_schedule();
         return true;
     }
     if(call < SysIpcCreate || call > SysIpcClose)

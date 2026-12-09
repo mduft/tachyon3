@@ -28,6 +28,35 @@ ipc_status_t uuptime(uapi_word_t* result) {
     return udesc->uptime(result);
 }
 
+ipc_status_t uprocess_start(char const* name, uapi_word_t* pid) {
+    if(!name || !pid)
+        return IpcInvalidMessage;
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = IpcProcessStart;
+    message.value = 0;
+    message.length = 0;
+    while(message.length < IPC_NAME_MAX && name[message.length]) {
+        message.data[message.length] = (unsigned char)name[message.length];
+        ++message.length;
+    }
+    if(name[message.length])
+        return IpcTooLarge;
+    ipc_status_t status = udesc->syscall(SysIpcCall, IpcEndpointProcess, (uapi_word_t)&message);
+    if(status == IpcOk)
+        *pid = message.value;
+    return status;
+}
+
+ipc_status_t uprocess_wait_others(void) {
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = IpcProcessWaitOthers;
+    message.length = 0;
+    message.value = 0;
+    return udesc->syscall(SysIpcCall, IpcEndpointProcess, (uapi_word_t)&message);
+}
+
 static ipc_status_t uipc_open_call(syscall_t call, char const* name, uapi_word_t* handle) {
     ipc_open_t request;
     request.version = IPC_MESSAGE_VERSION;

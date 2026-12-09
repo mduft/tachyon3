@@ -25,10 +25,11 @@ typedef enum {
     SysIpcClose,
 } syscall_t;
 
-/* Bootstrap handles are provisioned in every process. */
+/* Bootstrap endpoints are provisioned according to process policy. */
 typedef enum {
     IpcEndpointLog = 1,
     IpcEndpointTime = 2,
+    IpcEndpointProcess = 3,
 } ipc_endpoint_t;
 
 typedef enum {
@@ -49,6 +50,8 @@ typedef enum {
 typedef enum {
     IpcLogWrite = 1,
     IpcTimeUptime = 1,
+    IpcProcessStart = 1,
+    IpcProcessWaitOthers = 2,
 } ipc_method_t;
 
 typedef struct {

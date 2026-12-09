@@ -63,15 +63,14 @@ will create the documentation in the .doc subdirectory.
 Applications:
 =============
 
-The default application is built as `.build/user/x86_64/ipc.elf`, wrapped
-in `ipc.tapp`, and included in the Multiboot ramdisk. Both direct QEMU and
-GRUB ISO boots start two independent instances in separate user address
-spaces. They establish a named channel, exchange 64 requests and replies,
-print a completion line each, and exit. The rendezvous name and protocol
-live in the application, not the kernel.
+Both direct QEMU and GRUB ISO boots start `init.tapp`, the initial user process.
+Init starts two independent instances of `ipc.tapp` via the process IPC service
+and waits for the other processes to exit. They establish a named channel,
+exchange 64 requests and replies, print a completion line each, and exit.
+The launch policy, rendezvous name and protocol live in user space, not the kernel.
 
-The kernel argument `-app=<bundle-name>` selects another bundle for both
-instances. `-app=hello.tapp` runs the original timing demo: each process prints
+The kernel argument `-init=<bundle-name>` selects the trusted initial bundle
+instead. `-init=hello-init.tapp` runs the original timing demo: each process prints
 its ID and uptime in microseconds once per second for four lines, then exits.
 It busy-waits between messages; this is not a sleep API. `make test-ipc` checks
 the communicating bundles and channel semantics; `make test-hello` checks the
@@ -105,6 +104,15 @@ The bootstrap handles are currently fixed per-process grants, not a general
 capability table. Kernel subsystems contribute services through the
 `EXTP_IPC_SERVICE` extension point (see `ipc_service_desc_t` in `src/ipc.h`);
 endpoint IDs are fixed ABI values and duplicates are fatal at boot.
+
+The process endpoint is granted only to the initial process, not its children.
+`uprocess_start` starts a named ramdisk bundle and returns its PID; missing,
+invalid and resource-exhausted bundles return distinct IPC statuses.
+`uprocess_wait_others` blocks until no other user process remains; this is a
+bootstrap shutdown aid, not parent/child tracking or an exit notification.
+Init exits afterward and the kernel shuts down when no user processes remain.
+The boot-selected init is trusted; this grant is not a complete capability or
+security policy. No runtime application arguments or exit statuses exist yet.
 
 `uipc_create` publishes one end of a named bidirectional channel; `uipc_open`
 claims its other end. Names are bounded to 63 bytes. There is one peer per
