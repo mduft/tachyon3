@@ -2,11 +2,8 @@
  * This file is part of the 'tachyon' operating system. */
 #include "libu.h"
 
-#ifndef INIT_APPLICATION
-#define INIT_APPLICATION "ipc.tapp"
-#endif
-
 int main(void) {
+#ifdef INIT_APPLICATION
     uapi_word_t first, second;
     uapi_word_t grants[] = { IpcEndpointLog, IpcEndpointTime };
     if(uprocess_start_with_services(INIT_APPLICATION, grants, 2, &first) != IpcOk ||
@@ -19,4 +16,17 @@ int main(void) {
         return 1;
     }
     return 0;
+#else
+    uapi_word_t shell;
+    uapi_word_t grants[] = {
+        IpcEndpointLog, IpcEndpointTime, IpcEndpointProcess,
+        IpcEndpointConsole, IpcEndpointPower
+    };
+    if(uprocess_start_with_services("shell.tapp", grants, 5, &shell) != IpcOk ||
+       uprocess_wait(shell) != IpcOk) {
+        ulog("error: init could not run shell\n");
+        return 1;
+    }
+    return 0;
+#endif
 }

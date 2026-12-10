@@ -107,7 +107,7 @@ static void vmem_mgmt_gen_flag_string(char buf[8], uintptr_t flags) {
     buf[7] = 0;
 }
 
-void* vmem_mgmt_map(phys_addr_t phys) {
+static void* vmem_mgmt_map_flags(phys_addr_t phys, uintptr_t flags) {
     if(cpu_locals(cpu_current_id())->tlb_ready &&
        !cpu_locals(cpu_current_id())->kernel_locked)
         fatal("temporary mappings require a shared-kernel scope\n");
@@ -119,7 +119,7 @@ void* vmem_mgmt_map(phys_addr_t phys) {
 
     for(register size_t i = 0; i < VM_PS_MAPSPACE_SZ; ++i) {
         if(!(ps_mapspace[i] & PG_PRESENT)) {
-            ps_mapspace[i] = page | PG_PRESENT | PG_WRITABLE | PG_GLOBAL;
+            ps_mapspace[i] = page | PG_PRESENT | PG_WRITABLE | PG_GLOBAL | flags;
 
             VM_INVAL(VM_PS_TADDR(i));
             return VM_PS_TADDR(i);
@@ -127,6 +127,14 @@ void* vmem_mgmt_map(phys_addr_t phys) {
     }
 
     fatal("out of ps_mapspace. this probably means there is a bug in vmem!\n");
+}
+
+void* vmem_mgmt_map(phys_addr_t phys) {
+    return vmem_mgmt_map_flags(phys, 0);
+}
+
+void* vmem_mgmt_map_io(phys_addr_t phys) {
+    return vmem_mgmt_map_flags(phys, PG_NONCACHABLE | PG_WRITETHROUGH);
 }
 
 void vmem_mgmt_unmap(void* virt) {

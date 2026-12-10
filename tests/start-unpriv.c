@@ -13,6 +13,9 @@ int main(void) {
     message.value = ulog("unexpected log grant\n") == IpcInvalidEndpoint &&
                     uuptime(&uptime) == IpcInvalidEndpoint &&
                     uprocess_start("start-child.tapp", &pid) == IpcInvalidEndpoint &&
+                    uprocess_wait(pid) == IpcInvalidEndpoint &&
+                    uconsole_read((char*)&uptime) == IpcInvalidEndpoint &&
+                    upower_request(0) == IpcInvalidEndpoint &&
                     pid == 123;
     if(uipc_send(handle, &message, 0) != IpcOk || uipc_close(handle) != IpcOk)
         return 1;

@@ -7,6 +7,7 @@
 #include "intr.h"
 #include "log.h"
 #include "smp.h"
+#include "power.h"
 #ifdef TACHYON_TEST_BOOT
 #include "boottest.h"
 #endif
@@ -31,6 +32,7 @@ static void lifecycle_thread(struct _tag_uapi_desc_t const* uapi) {
         intr_disable();
         if(prc_begin_shutdown()) {
             smp_halt_aps();
+            power_execute();
             info("no user processes remain; halting kernel\n");
 #ifdef TACHYON_TEST_BOOT
             boottest_shutdown();

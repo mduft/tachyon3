@@ -91,6 +91,55 @@ ipc_status_t uprocess_wait_others(void) {
     return udesc->syscall(SysIpcCall, IpcEndpointProcess, (uapi_word_t)&message);
 }
 
+ipc_status_t uprocess_wait(uapi_word_t pid) {
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = IpcProcessWait;
+    message.length = 0;
+    message.value = pid;
+    return udesc->syscall(SysIpcCall, IpcEndpointProcess, (uapi_word_t)&message);
+}
+
+ipc_status_t uconsole_read(char* character) {
+    if(!character)
+        return IpcInvalidMessage;
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = IpcConsoleRead;
+    message.length = 0;
+    message.value = 0;
+    ipc_status_t status = udesc->syscall(SysIpcCall, IpcEndpointConsole, (uapi_word_t)&message);
+    if(status == IpcOk)
+        *character = (char)message.value;
+    return status;
+}
+
+ipc_status_t uconsole_write(char const* text) {
+    if(!text)
+        return IpcInvalidMessage;
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = IpcConsoleWrite;
+    message.value = 0;
+    message.length = 0;
+    while(message.length < IPC_INLINE_MAX && text[message.length]) {
+        message.data[message.length] = text[message.length];
+        ++message.length;
+    }
+    if(text[message.length])
+        return IpcTooLarge;
+    return udesc->syscall(SysIpcCall, IpcEndpointConsole, (uapi_word_t)&message);
+}
+
+ipc_status_t upower_request(int reboot) {
+    ipc_message_t message;
+    message.version = IPC_MESSAGE_VERSION;
+    message.method = reboot ? IpcPowerReboot : IpcPowerOff;
+    message.length = 0;
+    message.value = 0;
+    return udesc->syscall(SysIpcCall, IpcEndpointPower, (uapi_word_t)&message);
+}
+
 static ipc_status_t uipc_open_call(syscall_t call, char const* name, uapi_word_t* handle) {
     ipc_open_t request;
     request.version = IPC_MESSAGE_VERSION;

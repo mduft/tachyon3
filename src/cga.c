@@ -69,12 +69,15 @@ void cga_write(char const* str) {
                 while(x--) {
                     *vram_current++ = ' ' | __cga_attr;
                 }
-                vram_current = CALC_LOCATION - 1;
                 break;
             }
             case '\b':
                 if(__cga_x > 0)
                     --__cga_x;
+                else if(__cga_y > 0) {
+                    --__cga_y;
+                    __cga_x = CGA_WIDTH - 1;
+                }
                 vram_current = CALC_LOCATION;
                 *vram_current = ' ' | __cga_attr;
                 break;
@@ -89,18 +92,16 @@ void cga_write(char const* str) {
             __cga_x = 0;
             if(*str != '\r') {
                 ++__cga_y;
-                vram_current = CALC_LOCATION - 1;
             }
         }
 
         if(__cga_y >= CGA_HEIGHT) {
             scroll1();
             __cga_y = CGA_HEIGHT - 1;
-            vram_current = CALC_LOCATION - 1;
         }
 
         ++str;
-        ++vram_current;
+        vram_current = CALC_LOCATION;
     }
     spl_unlock(&cga_lock);
 }

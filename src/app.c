@@ -14,6 +14,32 @@
 #include "sched.h"
 #include "ipc.h"
 #include "extp.h"
+#include "kheap.h"
+
+typedef struct app_child {
+    struct app_child* next;
+    pid_t parent;
+    pid_t child;
+    bool finished;
+} app_child_t;
+
+static app_child_t* children;
+
+void app_process_destroy(process_t* process) {
+    app_child_t** link = &children;
+    while(*link) {
+        app_child_t* child = *link;
+        if(child->parent == process->id) {
+            *link = child->next;
+            kheap_free(child);
+        } else {
+            if(child->child == process->id)
+                child->finished = true;
+            link = &child->next;
+        }
+    }
+    sched_wake((uintptr_t)&children);
+}
 
 static bool app_load(spc_t space, app_image_t const* image) {
     elf_header_t const* elf = image->elf;
@@ -60,7 +86,7 @@ static bool app_grant_services(process_t* process, void const* grants, size_t co
 }
 
 static ipc_status_t app_launch(char const* bundle_name, void const* grants,
-                               size_t grant_count, thread_t** result) {
+                               size_t grant_count, process_t* parent, thread_t** result) {
     void const* bundle;
     size_t size;
     app_image_t image;
@@ -91,6 +117,19 @@ static ipc_status_t app_launch(char const* bundle_name, void const* grants,
         prc_destroy(process);
         return IpcNoResources;
     }
+    if(parent) {
+        app_child_t* child = kheap_alloc(sizeof(*child));
+        if(!child) {
+            thr_delete(thread);
+            prc_destroy(process);
+            return IpcNoResources;
+        }
+        child->parent = parent->id;
+        child->child = process->id;
+        child->finished = false;
+        child->next = children;
+        children = child;
+    }
     *result = thread;
     sched_add(thread);
     return IpcOk;
@@ -98,8 +137,9 @@ static ipc_status_t app_launch(char const* bundle_name, void const* grants,
 
 static thread_t* app_start_internal(char const* bundle_name, bool init) {
     thread_t* thread = NULL;
-    uapi_word_t grants[] = { IpcEndpointLog, IpcEndpointTime, IpcEndpointProcess };
-    ipc_status_t status = app_launch(bundle_name, grants, init ? 3 : 2, &thread);
+    uapi_word_t grants[] = { IpcEndpointLog, IpcEndpointTime, IpcEndpointProcess,
+                             IpcEndpointConsole, IpcEndpointPower };
+    ipc_status_t status = app_launch(bundle_name, grants, init ? 5 : 2, NULL, &thread);
     if(status != IpcOk)
         error("cannot start application bundle '%s' (status %d)\n", bundle_name, status);
     return thread;
@@ -158,7 +198,8 @@ static ipc_status_t app_ipc_start(ipc_message_t* message) {
     if(status != IpcOk)
         return status;
     thread_t* thread;
-    status = app_launch(request.name, request.grants, request.grant_count, &thread);
+    status = app_launch(request.name, request.grants, request.grant_count,
+                        thr_current()->parent, &thread);
     if(status == IpcOk)
         message->value = thread->parent->id;
     return status;
@@ -173,6 +214,24 @@ static ipc_status_t app_ipc_service(ipc_message_t* message) {
         if(message->length)
             return IpcInvalidMessage;
         return prc_wait_others() ? IpcWouldBlock : IpcOk;
+    case IpcProcessWait: {
+        if(message->length)
+            return IpcInvalidMessage;
+        app_child_t** link = &children;
+        while(*link && ((*link)->parent != thr_current()->parent->id ||
+                         (*link)->child != message->value))
+            link = &(*link)->next;
+        if(!*link)
+            return IpcNotFound;
+        if(!(*link)->finished) {
+            sched_wait(thr_current(), (uintptr_t)&children);
+            return IpcWouldBlock;
+        }
+        app_child_t* child = *link;
+        *link = child->next;
+        kheap_free(child);
+        return IpcOk;
+    }
     default:
         return IpcUnsupported;
     }

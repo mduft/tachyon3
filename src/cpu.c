@@ -134,6 +134,17 @@ static bool cpu_firmware_read(void* context, uint64_t address, void* buffer, siz
     return true;
 }
 
+bool cpu_read_firmware(void* context, uint64_t address, void* buffer, size_t length) {
+    (void)context;
+    if(!_physical_limit)
+        return false;
+    return cpu_firmware_read(&_physical_limit, address, buffer, length);
+}
+
+bool cpu_physical_range(uint64_t address, size_t length) {
+    return _physical_limit && address < _physical_limit && length <= _physical_limit - address;
+}
+
 static bool cpu_discovery_add(void* context, uint32_t id) {
     cpu_discovery_t* result = context;
     for(size_t i = 0; i < result->count; ++i)
@@ -210,6 +221,7 @@ bool cpu_discover(void) {
         }
     }
     uint64_t physical_limit = 1ULL << physical_bits;
+    _physical_limit = physical_limit;
     cpu_discovery_t result = {0};
     acpi_status_t status = acpi_visit_cpus(cpu_firmware_read, &physical_limit, cpu_discovery_add, &result);
     bool found_bsp = false;
@@ -229,7 +241,6 @@ bool cpu_discover(void) {
     }
     _discovered = result.ids;
     _discovered_count = result.count;
-    _physical_limit = physical_limit;
     info("ACPI discovered %ld enabled CPUs\n", _discovered_count);
     return true;
 }

@@ -64,13 +64,31 @@ Applications:
 =============
 
 Both direct QEMU and GRUB ISO boots start `init.tapp`, the initial user process.
-Init starts two independent instances of `ipc.tapp` via the process IPC service
-and waits for the other processes to exit. They establish a named channel,
-exchange 64 requests and replies, print a completion line each, and exit.
-The launch policy, rendezvous name and protocol live in user space, not the kernel.
+Init starts `shell.tapp` and waits for it. The shell uses the VGA text display
+and a PS/2 keyboard with a basic US layout. Enter commands in the QEMU window:
+`echo text`, `shutdown`, `reboot`, or a ramdisk bundle name such as
+`hello.tapp`. Applications run in the foreground without arguments. Backspace
+edits a line; lines longer than 127 characters are discarded. Quoting, pipes,
+redirection and job control are not implemented.
+
+Power-off uses ACPI S5; reboot uses the FADT reset register. BIOS-booted QEMU
+`pc` and `q35` also have a reset-port fallback for firmware without an ACPI
+reset register. Unsupported operations report an error. Both commands wait for
+all user processes to exit; they do not forcibly terminate them.
+
+ACPI power support is deliberately limited: it finds legacy BIOS RSDP tables,
+accepts I/O and memory-mapped FADT registers, and reads literal root `_S5_`
+packages from DSDT/SSDT AML with a bounded namespace walker. It does not execute
+AML or manage wake GPEs; recognized root `_PTS`, `_GTS` or `_TTS` methods and
+unsupported table layouts disable S5. Nested namespaces are not fully
+interpreted, so firmware with additional sleep requirements may still fail.
+UEFI table discovery and complete ACPI sleep preparation are not implemented.
+Real-PC behavior has not been validated; failed hardware transitions are logged
+and leave the CPUs halted.
 
 The kernel argument `-init=<bundle-name>` selects the trusted initial bundle
-instead. `-init=hello-init.tapp` runs the original timing demo: each process prints
+instead. `-init=ipc-init.tapp` starts two instances of `ipc.tapp`, which exchange
+64 messages each and exit. `-init=hello-init.tapp` runs the original timing demo: each process prints
 its ID and uptime in microseconds once per second for four lines, then exits.
 It busy-waits between messages; this is not a sleep API. `make test-ipc` checks
 the communicating bundles and channel semantics; `make test-hello` checks the
@@ -107,17 +125,21 @@ grows with registered endpoint IDs instead of having a fixed registration limit.
 Method IDs are scoped to their endpoint; see the service-specific enums in
 `src/uapi_abi.h`.
 
-The kernel grants log, time and process services to the trusted init process.
+The kernel grants log, time, process, console and power services to the trusted init process.
 New processes receive no kernel service permissions by default.
 `uprocess_start` starts a named ramdisk bundle with no service grants;
 `uprocess_start_with_services` explicitly delegates selected services the caller
 already holds. Both return the child's PID; missing, invalid and
 resource-exhausted bundles return distinct IPC statuses. The number of grants
-per start request is bounded by the inline message size. The example init grants
-log and time to its applications, but not the process service.
+per start request is bounded by the inline message size. Init delegates these
+services to the shell. The shell delegates log, time and console to launched
+applications, but not process or power control.
 `uprocess_wait_others` blocks until no other user process remains; this is a
 bootstrap shutdown aid, not parent/child tracking or an exit notification.
-Init exits afterward and the kernel shuts down when no user processes remain.
+`uprocess_wait` instead waits for one direct child, including one that already
+exited, and consumes its completion record; there is no exit status. Records
+not waited for are discarded when their parent exits. Init exits after the
+shell and the kernel shuts down when no user processes remain.
 The boot-selected init is trusted; this grant is not a complete capability or
 security policy. No runtime application arguments or exit statuses exist yet.
 

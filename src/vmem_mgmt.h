@@ -48,6 +48,15 @@ extern phys_addr_t* ps_mapspace;
 void* vmem_mgmt_map(phys_addr_t phys);
 
 /**
+ * Temporarily map an aligned physical MMIO page uncached and writable.
+ * The same serialization and lifetime rules as vmem_mgmt_map() apply.
+ *
+ * @param phys page-aligned physical address.
+ * @return temporary mapping; release it with vmem_mgmt_unmap().
+ */
+void* vmem_mgmt_map_io(phys_addr_t phys);
+
+/**
  * Removes a temporary mapping from the temporary mapspace.
  *
  * @param virt  the virtual address to unmap.

@@ -42,6 +42,8 @@ typedef enum {
     IpcEndpointLog = 1,     /**< Log service. */
     IpcEndpointTime = 2,    /**< Uptime service. */
     IpcEndpointProcess = 3, /**< Process launch and bootstrap wait service. */
+    IpcEndpointConsole = 4, /**< Interactive console service. */
+    IpcEndpointPower = 5,   /**< Privileged machine power control service. */
 } ipc_endpoint_t;
 
 /** Status returned by kernel IPC operations. */
@@ -75,7 +77,20 @@ typedef enum {
     IpcProcessStart = 1,             /**< Start without grants; data is the unterminated name. */
     IpcProcessWaitOthers = 2,        /**< Wait until no other user process remains. */
     IpcProcessStartWithServices = 3, /**< Start a bundle with explicitly delegated services. */
+    IpcProcessWait = 4,              /**< Wait for and consume a direct child's completion; value is its PID. */
 } ipc_process_method_t;
+
+/** Console service methods. */
+typedef enum {
+    IpcConsoleRead = 1,  /**< Read one character into value, blocking if necessary. */
+    IpcConsoleWrite = 2, /**< Write data[0..length) to the display. */
+} ipc_console_method_t;
+
+/** Power service methods. */
+typedef enum {
+    IpcPowerOff = 1, /**< Power off after all user processes exit. */
+    IpcPowerReboot = 2, /**< Reboot after all user processes exit. */
+} ipc_power_method_t;
 
 /**
  * Versioned inline IPC message. The interpretation of method and value

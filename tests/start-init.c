@@ -58,13 +58,17 @@ int main(void) {
     if(uipc_create("test.unprivileged", &channel) != IpcOk ||
        uprocess_start("start-unpriv.tapp", &pid) != IpcOk ||
        uipc_recv(channel, &result, 0) != IpcOk || result.value != 1 ||
-       uipc_close(channel) != IpcOk || uprocess_wait_others() != IpcOk ||
+       uipc_close(channel) != IpcOk || uprocess_wait(pid) != IpcOk ||
+       uprocess_wait(pid) != IpcNotFound ||
        uprocess_start_with_services("start-child.tapp", grants, 2, &first) != IpcOk ||
        uprocess_start_with_services("start-child.tapp", grants, 2, &second) != IpcOk ||
        first == second || first == uprocess_id() || second == uprocess_id())
         goto failed;
     ulog("start test: init waiting\n");
-    if(uprocess_wait_others() != IpcOk)
+    if(uprocess_wait(first) != IpcOk || uprocess_wait_others() != IpcOk)
+        goto failed;
+    if(uprocess_wait(first) != IpcNotFound ||
+       uprocess_wait(second) != IpcOk || uprocess_wait(uprocess_id()) != IpcNotFound)
         goto failed;
     ulog("start test: init finished waiting\n");
     return 0;

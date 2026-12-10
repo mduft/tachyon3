@@ -13,6 +13,7 @@
 #include "ipc.h"
 #include "intr.h"
 #include "sched.h"
+#include "app.h"
 
 #include <paging.h>
 
@@ -170,6 +171,7 @@ process_t* prc_destroy(process_t* prc) {
     if(list_size(prc->threads) > 0)
         fatal("trying to destroy process with threads!\n");
 
+    app_process_destroy(prc);
     ipc_process_destroy(prc);
     stka_delete(prc->stka);
     heap_delete(&prc->heap);

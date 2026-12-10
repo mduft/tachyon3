@@ -150,6 +150,29 @@ typedef struct {
 void cpu_bsp_init();
 
 /**
+ * Read firmware physical memory after cpu_discover() established address width.
+ * The caller must hold kernel serialization across the complete call when SMP
+ * is active; temporary mappings are shared.
+ *
+ * @param context unused, for use as an acpi_read_t callback.
+ * @param address physical address.
+ * @param buffer writable destination.
+ * @param length number of bytes.
+ * @return true on success, false for addresses beyond the CPU's physical limit.
+ */
+bool cpu_read_firmware(void* context, uint64_t address, void* buffer, size_t length);
+
+/**
+ * Check whether a physical address range fits the BSP's reported address width.
+ * cpu_discover() must have been attempted first.
+ *
+ * @param address first physical address.
+ * @param length range size in bytes.
+ * @return true if the entire range is representable.
+ */
+bool cpu_physical_range(uint64_t address, size_t length);
+
+/**
  * Discover enabled firmware processors after the BSP and memory are ready.
  *
  * This records topology and allocates an independent bootstrap context for

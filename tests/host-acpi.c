@@ -8,6 +8,9 @@ extern int printf(char const* format, ...);
 #define RSDP 0xe0000u
 #define ROOT 0xe1000u
 #define MADT 0xe2000u
+#define FADT 0xe3000u
+#define DSDT 0xe4000u
+#define SSDT 0xe5000u
 
 static uint8_t memory[MEMORY_SIZE];
 static uint32_t ids[4];
@@ -92,6 +95,201 @@ static acpi_status_t discover(void) {
     return acpi_visit_cpus(read_memory, NULL, visit, NULL);
 }
 
+static void power_fixture(bool xsdt) {
+    fixture(xsdt);
+    uint8_t* root = memory + ROOT;
+    put32(root + 4, xsdt ? 52 : 44);
+    put32(root + (xsdt ? 44 : 40), FADT);
+    fix_checksum(root, xsdt ? 52 : 44, 9);
+
+    uint8_t* fadt = memory + FADT;
+    memcpy(fadt, "FACP", 4);
+    put32(fadt + 4, 268);
+    put32(fadt + 40, DSDT);
+    put32(fadt + 48, 0xb2);
+    fadt[52] = 0xf1;
+    put32(fadt + 56, 0x600);
+    put32(fadt + 64, 0x604);
+    fadt[88] = 4;
+    fadt[89] = 2;
+    put32(fadt + 112, 1u << 10);
+    fadt[116] = 1;
+    fadt[117] = 8;
+    fadt[119] = 1;
+    put32(fadt + 120, 0xcf9);
+    fadt[128] = 6;
+    fix_checksum(fadt, 268, 9);
+
+    static uint8_t const aml[] = {
+        0x10, 0x0f, '\\', 0,
+        0x08, '_', 'S', '5', '_', 0x12, 0x06, 2, 0x0a, 5, 0x0a, 6
+    };
+    uint8_t* dsdt = memory + DSDT;
+    memcpy(dsdt, "DSDT", 4);
+    put32(dsdt + 4, 36 + sizeof(aml));
+    memcpy(dsdt + 36, aml, sizeof(aml));
+    fix_checksum(dsdt, 36 + sizeof(aml), 9);
+}
+
+static void fix_power_tables(void) {
+    fix_checksum(memory + FADT, 268, 9);
+    fix_checksum(memory + DSDT, (size_t)memory[DSDT + 4], 9);
+}
+
+static int power_tests(void) {
+    acpi_power_info_t power;
+    power_fixture(false);
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(power.s5_available && power.sleep_a == 5 && power.sleep_b == 6);
+    CHECK(power.pm1a.space == 1 && power.pm1a.address == 0x604 && power.pm1a.width == 16);
+    CHECK(power.pm1a_status.address == 0x600 && power.pm1a_status.width == 16);
+    CHECK(power.smi_command == 0xb2 && power.acpi_enable == 0xf1);
+    CHECK(power.reset_available && power.reset.address == 0xcf9 && power.reset_value == 6);
+    CHECK(!power.hardware_reduced && !power.pm1b.address);
+
+    power_fixture(true);
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk && power.s5_available);
+    memory[FADT + 172] = 0;
+    memory[FADT + 173] = 16;
+    memory[FADT + 175] = 2;
+    put32(memory + FADT + 176, 0xfed00000);
+    put32(memory + FADT + 68, 0x608);
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(power.s5_available && power.pm1a.space == 0 && power.pm1a.address == 0xfed00000);
+    CHECK(power.pm1b.address == 0x608);
+
+    power_fixture(false);
+    put32(memory + FADT + 112, (1u << 10) | (1u << 20));
+    memory[FADT + 244] = 0;
+    memory[FADT + 245] = 8;
+    memory[FADT + 247] = 1;
+    put32(memory + FADT + 248, 0xfed00100);
+    memory[FADT + 257] = 8;
+    memory[FADT + 259] = 1;
+    put32(memory + FADT + 260, 0xfed00101);
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(power.s5_available && power.hardware_reduced && power.sleep_control.address == 0xfed00100 &&
+          power.sleep_status.address == 0xfed00101);
+
+    power_fixture(false);
+    memory[DSDT + 36 + 13] = 8;
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(!power.s5_available && power.reset_available);
+
+    power_fixture(false);
+    memory[DSDT + 36 + 10] = 0x3f;
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(!power.s5_available && power.reset_available);
+
+    power_fixture(false);
+    memory[DSDT + 40] ^= 1;
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(!power.s5_available && power.reset_available);
+
+    power_fixture(false);
+    memory[FADT + 118] = 1;
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(power.s5_available && !power.reset_available);
+
+    power_fixture(false);
+    memory[FADT + 172] = 2;
+    memory[FADT + 173] = 16;
+    put32(memory + FADT + 176, 0x604);
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(!power.s5_available && power.reset_available);
+
+    power_fixture(false);
+    put32(memory + FADT + 140, DSDT + 0x100);
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(!power.s5_available && power.reset_available);
+
+    power_fixture(false);
+    static uint8_t const fake[] = {
+        0x08, 'D', 'A', 'T', 'A', 0x11, 0x0d, 0x0a, 10,
+        0x08, '_', 'S', '5', '_', 0x12, 0x04, 2, 0, 0
+    };
+    memcpy(memory + DSDT + 36, fake, sizeof(fake));
+    put32(memory + DSDT + 4, 36 + sizeof(fake));
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(!power.s5_available && power.reset_available);
+
+    power_fixture(false);
+    uint8_t* s5_ssdt = memory + SSDT;
+    memcpy(s5_ssdt, "SSDT", 4);
+    put32(s5_ssdt + 4, 52);
+    memcpy(s5_ssdt + 36, memory + DSDT + 36, 16);
+    fix_checksum(s5_ssdt, 52, 9);
+    put32(memory + DSDT + 4, 36);
+    fix_checksum(memory + DSDT, 36, 9);
+    put32(memory + ROOT + 4, 48);
+    put32(memory + ROOT + 44, SSDT);
+    fix_checksum(memory + ROOT, 48, 9);
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(power.s5_available && power.sleep_a == 5 && power.sleep_b == 6);
+
+    power_fixture(false);
+    uint8_t* ssdt = memory + SSDT;
+    static uint8_t const ssdt_method[] = { 0x14, 0x06, '_', 'P', 'T', 'S', 1 };
+    memcpy(ssdt, "SSDT", 4);
+    put32(ssdt + 4, 36 + sizeof(ssdt_method));
+    memcpy(ssdt + 36, ssdt_method, sizeof(ssdt_method));
+    fix_checksum(ssdt, 36 + sizeof(ssdt_method), 9);
+    put32(memory + ROOT + 4, 48);
+    put32(memory + ROOT + 44, SSDT);
+    fix_checksum(memory + ROOT, 48, 9);
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(!power.s5_available && power.reset_available);
+
+    power_fixture(false);
+    uint8_t* method_dsdt = memory + DSDT;
+    static uint8_t const preparation[] = { 0x14, 0x06, '_', 'P', 'T', 'S', 1 };
+    memcpy(method_dsdt + 52, preparation, sizeof(preparation));
+    put32(method_dsdt + 4, 52 + sizeof(preparation));
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(!power.s5_available && power.reset_available);
+
+    power_fixture(false);
+    uint8_t* dsdt = memory + DSDT;
+    static uint8_t const duplicate[] = {
+        0x08, '_', 'S', '5', '_', 0x12, 0x04, 2, 0, 0
+    };
+    memcpy(dsdt + 52, duplicate, sizeof(duplicate));
+    put32(dsdt + 4, 52 + sizeof(duplicate));
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(!power.s5_available && power.reset_available);
+
+    power_fixture(false);
+    put32(memory + FADT + 4, 116);
+    fix_checksum(memory + FADT, 116, 9);
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(power.s5_available && !power.reset_available);
+
+    power_fixture(false);
+    memory[FADT + 116] = 0;
+    memory[FADT + 117] = 32;
+    memory[FADT + 119] = 3;
+    put32(memory + FADT + 120, 0xfed00200);
+    fix_power_tables();
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiOk);
+    CHECK(power.reset_available && power.reset.space == 0 &&
+          power.reset.width == 32 && power.reset.address == 0xfed00200);
+
+    power_fixture(false);
+    memory[FADT + 9] ^= 1;
+    CHECK(acpi_discover_power(read_memory, NULL, &power) == AcpiInvalid);
+    return 0;
+}
+
 int main(void) {
     fixture(false);
     CHECK(discover() == AcpiOk);
@@ -143,6 +341,7 @@ int main(void) {
 
     memset(memory, 0, sizeof(memory));
     CHECK(discover() == AcpiNotFound);
+    CHECK(power_tests() == 0);
     printf("Host ACPI tests passed\n");
     return 0;
 }

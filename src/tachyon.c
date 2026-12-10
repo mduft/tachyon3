@@ -35,6 +35,8 @@
 #include "boottest.h"
 #include "app.h"
 #include "smp.h"
+#include "console.h"
+#include "power.h"
 
 #include "vmem_mgmt.h"
 
@@ -167,6 +169,7 @@ void boot() {
 static void boot_next() {
     /* initialize some more */
     ioapic_init();
+    console_init();
     rm_init();
 
     /* Discover topology before starting application processors. */
@@ -175,6 +178,7 @@ static void boot_next() {
     /* initialize the kernels system timer. this may rely on
      * platform components (fex. i/o apic)! */
     systime_init();
+    power_init();
 
     /* initialize timer related subsystems. those may rely on
      * the kernel system timesource beeing initialized */

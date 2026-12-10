@@ -3,6 +3,16 @@
 #pragma once
 #include "thread.h"
 
+struct _tag_process_t;
+
+/**
+ * Record a process's destruction and discard its outstanding child records.
+ * Called under kernel serialization before the process descriptor is freed.
+ *
+ * @param process process being destroyed.
+ */
+void app_process_destroy(struct _tag_process_t* process);
+
 /**
  * Load and schedule a ramdisk bundle with log and uptime service grants.
  *
@@ -17,7 +27,7 @@ thread_t* app_start(char const* bundle_name);
 /**
  * Load and schedule the trusted initial bundle.
  *
- * The initial process receives log, uptime, and process service grants.
+ * The initial process receives log, uptime, process, console and power service grants.
  * Its later decisions about other processes remain in user space.
  *
  * @param bundle_name   NUL-terminated ramdisk entry name.

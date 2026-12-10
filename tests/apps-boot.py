@@ -22,7 +22,7 @@ def main():
             "-smp", os.getenv("BOOT_SMP", "2"), "-display", "none", "-monitor", "none",
             "-serial", f"file:{serial_path}", "-serial", "null", "-no-reboot",
             "-kernel", kernel, "-initrd", ramdisk,
-            "-append", f"-init={dict(hello='hello-init', ipc='init', start='start-init')[application]}.tapp",
+            "-append", f"-init={dict(hello='hello-init', ipc='ipc-init', start='start-init')[application]}.tapp",
         ]
         with open(error_path, "w+", encoding="utf-8") as errors, \
                 subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=errors) as guest:

@@ -68,6 +68,50 @@ ipc_status_t uprocess_start_with_services(char const* name, uapi_word_t const* s
 ipc_status_t uprocess_wait_others(void);
 
 /**
+ * Wait for a direct child to be reaped, consuming its completion record.
+ *
+ * The child may already have exited. Only one successful wait is allowed;
+ * no exit status is available. Simultaneous waiters compete for the same
+ * record. Records not consumed are released when the caller's process exits.
+ * The process service grant is required.
+ *
+ * @param pid   PID returned by a successful start from this process.
+ * @return      IpcOk, IpcNotFound for a non-child or consumed record, or an IPC error.
+ */
+ipc_status_t uprocess_wait(uapi_word_t pid);
+
+/**
+ * Read one character from the shared PS/2 console, waiting when input is empty.
+ * Concurrent readers compete for input.
+ *
+ * @param character writable destination, updated only on success.
+ * @return IPC status; requires a console service grant. IpcNoResources means
+ *         input overflowed and queued characters were discarded.
+ */
+ipc_status_t uconsole_read(char* character);
+
+/**
+ * Write a NUL-terminated string directly to the shared console display. Each
+ * call is serialized against other display writes, including kernel logs.
+ *
+ * @param text string containing at most IPC_INLINE_MAX bytes.
+ * @return IPC status; requires a console service grant.
+ */
+ipc_status_t uconsole_write(char const* text);
+
+/**
+ * Request machine power-off or reboot after all user processes exit.
+ *
+ * A successful request does not terminate any process. The caller and other
+ * user processes must exit before the kernel performs the requested operation.
+ *
+ * @param reboot true for reboot, false for power-off.
+ * @return IPC status; requires a power grant. IpcUnsupported indicates an
+ *         unsupported machine; IpcBusy means a request is already pending.
+ */
+ipc_status_t upower_request(int reboot);
+
+/**
  * Publish the creator side of a named, bidirectional channel.
  *
  * Names are bootstrap rendezvous, not authorization: any process knowing the
