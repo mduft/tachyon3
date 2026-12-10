@@ -32,6 +32,7 @@
 #include "vmem_mgmt.h"
 #include "paging.h"
 #include "tsc.h"
+#include "time_math.h"
 #include "tmr.h"
 
 #define TEST_ENDPOINT 97u
@@ -1016,6 +1017,19 @@ void boottest_start(void) {
     for(char const** argument = cmd_get(); *argument; ++argument) {
         if(strcmp(*argument, "-rtc-test-delay") == 0) {
             systime_stall(1500000);
+            uint64_t start = tsc_read();
+            uint64_t before = systime();
+            for(size_t i = 0; i < 10; ++i) {
+                systime_stall(i & 1 ? 120000 : 130000);
+                intr_enable(true);
+                systime_stall(1000);
+                intr_disable();
+            }
+            uint64_t after = systime();
+            uint64_t elapsed = time_cycles_us(tsc_read() - start, tsc_hz());
+            if(after < before || after - before > elapsed + 2000 ||
+               elapsed > after - before + 2000)
+                fatal("boot test: RTC interrupt jitter changed TSC uptime\n");
             info("TACHYON_TEST_RTC_DELAY\n");
         }
     }

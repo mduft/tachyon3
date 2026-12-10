@@ -98,8 +98,7 @@
 #define APIC_REG(x) *((volatile uint32_t*)(APIC_VIRTUAL + x))
 
 /**
- * Initializes the CPUs local APIC. Also initializes the TSC
- * registers, so that RDTSCP returns the correct APIC ID.
+ * Initializes the CPU's local APIC and its shared mapping and handlers.
  */
 void lapic_init();
 
@@ -110,8 +109,8 @@ void lapic_init();
 void lapic_init_local(void);
 
 /**
- * Retrieves the CPUs APIC id. This may be done by calling RDTSCP,
- * thus lapic_init() has to be called before this.
+ * Retrieves the CPU's APIC ID from its mapped xAPIC ID register.
+ * Requires lapic_init(); RDTSCP is not used.
  *
  * @returns the unique CPU identifier.
  */

@@ -121,15 +121,16 @@ static void tmr_set_next_tick() {
     if(node) {
         tmr_t* tmr = (tmr_t*)node->data;
 
-        uint64_t timeout = tmr->expire - current;
-        if(tmr->expire <= current + TMR_MIN_TIMEOUT) {
+        uint64_t timeout = tmr->expire > current ? tmr->expire - current : 0;
+        if(timeout < TMR_MIN_TIMEOUT)
             timeout = TMR_MIN_TIMEOUT;
-        }
 
         trace("scheduling timer for %lu (delta %lu)\n", tmr->expire, timeout);
-        _generator->schedule(timeout);
+        if(!_generator->schedule(timeout))
+            fatal("cannot program the next timer interrupt\n");
     } else {
-        _generator->schedule(TMR_MAX_TIMEOUT);
+        if(!_generator->schedule(TMR_MAX_TIMEOUT))
+            fatal("cannot program the idle timer interrupt\n");
     }
 }
 
@@ -140,6 +141,12 @@ bool tmr_schedule(tmr_cb_t callback, uint64_t us, bool oneshot) {
         return false;
     }
 
+    uint64_t current = systime();
+    if(us > (uint64_t)-1 - current) {
+        warn("timer deadline is out of range\n");
+        return false;
+    }
+
     tmr_t* pt = kheap_alloc(sizeof(tmr_t));
 
     if(!pt) {
@@ -147,7 +154,7 @@ bool tmr_schedule(tmr_cb_t callback, uint64_t us, bool oneshot) {
         return false;
     }
 
-    pt->expire = us + systime();
+    pt->expire = us + current;
     pt->callback = callback;
     pt->period = (oneshot ? 0 : us);
 

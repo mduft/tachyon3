@@ -5,6 +5,7 @@
 #include "tsc.h"
 #include "ioapic.h"
 #include "lapic.h"
+#include "time_math.h"
 
 #include <extp.h>
 #include <intr.h>
@@ -52,40 +53,19 @@ static bool _rtc_24;
 static uint32_t _increment;
 static uint64_t _tsc_at_tick = 0;
 static uint64_t _tsc_hz = 0;
-static unsigned int clock_sequence;
 
 static rtc_calibrate_cb_t _calibrate = NULL;
 
-static uint64_t rtc_interpolate(uint64_t current, uint64_t base, uint64_t tick, uint64_t hz) {
-    uint64_t tsc_us = 0;
-    if(hz && current > tick) {
-        uint64_t ticks = current - tick;
-        tsc_us = (ticks / hz) * 1000000 +
-                 ((ticks % hz) * 1000000) / hz;
-    }
-    return base + tsc_us;
-}
-
 static bool rtc_tick_handler(interrupt_t* state) {
     intr_disable();
-    uint64_t current = tsc_read();
-    uint64_t next = _systime + _increment;
-    uint64_t elapsed = rtc_interpolate(current, _systime, _tsc_at_tick, _tsc_hz);
-    __atomic_add_fetch(&clock_sequence, 1, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&_systime, elapsed > next ? elapsed : next, __ATOMIC_RELAXED);
-    __atomic_store_n(&_tsc_at_tick, current, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&clock_sequence, 1, __ATOMIC_RELEASE);
-
-    if(_calibrate) {
-        if(!_calibrate(_systime, _increment))
+    outb(RTC_REG_STATE_C, RTC_ADDR);
+    uint8_t status = inb(RTC_DATA);
+    if(status & RTC_B_INT_PERIODIC) {
+        if(!_tsc_hz)
+            _systime += _increment;
+        if(_calibrate && !_calibrate(_systime, _increment))
             _calibrate = NULL;
     }
-
-    // need to read/discard register C, which gives information about the type
-    // of interrupt (which only can be periodic for now), to get another
-    // one from the chip. otherwise, IRQ8 will be inhibited.
-    outb(RTC_REG_STATE_C, RTC_ADDR);
-    (void)inb(RTC_DATA);
 
     lapic_eoi();
     intr_enable(true);
@@ -101,7 +81,9 @@ static void rtc_init() {
     outb(RTC_REG_STATE_B, RTC_ADDR);
     uint8_t b = inb(RTC_DATA);
     outb(RTC_REG_STATE_B, RTC_ADDR);
-    outb(b | RTC_B_INT_PERIODIC, RTC_DATA);
+    outb((b & ~(RTC_B_INT_UPD_END | RTC_B_INT_ALARM)) | RTC_B_INT_PERIODIC, RTC_DATA);
+    outb(RTC_REG_STATE_C, RTC_ADDR);
+    (void)inb(RTC_DATA);
 
     _rtc_bin = (b & RTC_B_BINARY);
     _rtc_24  = (b & RTC_B_24_HRS);
@@ -111,7 +93,8 @@ static void rtc_init() {
     ioapic_enable(8, lapic_cpuid());
 
     tsc_init();
-    __atomic_store_n(&_tsc_hz, tsc_hz(), __ATOMIC_RELEASE);
+    _tsc_at_tick = tsc_read();
+    _tsc_hz = tsc_hz();
 }
 
 static systime_desc_t const* rtc_ext() {
@@ -127,20 +110,15 @@ static systime_desc_t const* rtc_ext() {
 INSTALL_EXTENSION(EXTP_SYSTIME, rtc_ext, "realtime clock");
 
 uint64_t rtc_systime() {
-    for(;;) {
-        unsigned int sequence = __atomic_load_n(&clock_sequence, __ATOMIC_ACQUIRE);
-        if(sequence & 1) {
-            asm volatile("pause");
-            continue;
-        }
-        uint64_t base = __atomic_load_n(&_systime, __ATOMIC_RELAXED);
-        uint64_t tick = __atomic_load_n(&_tsc_at_tick, __ATOMIC_RELAXED);
-        uint64_t hz = __atomic_load_n(&_tsc_hz, __ATOMIC_ACQUIRE);
-        uint64_t current = tsc_read();
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        if(sequence == __atomic_load_n(&clock_sequence, __ATOMIC_RELAXED))
-            return rtc_interpolate(current, base, tick, hz);
+    if(!_tsc_hz)
+        return _systime;
+    uint64_t current = tsc_read();
+    if(current < _tsc_at_tick) {
+        /* Timestamped logging would call this failed clock recursively. */
+        log_write(Fatal, "fatal: TSC precedes the system clock epoch\n");
+        abort();
     }
+    return _systime + time_cycles_us(current - _tsc_at_tick, _tsc_hz);
 }
 
 uint8_t rtc_set_rate(uint8_t rate) {

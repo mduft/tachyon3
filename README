@@ -199,6 +199,21 @@ it can modify conventional memory. AP timers currently use the BSP-calibrated
 local APIC frequency; heterogeneous timer frequencies are not supported. The
 time source also assumes consistent TSC behavior across CPUs.
 
+Uptime uses a fixed TSC epoch after RTC calibration, not a sum of periodic
+interrupt intervals. Calibration takes five 16-period measurements at 128 Hz
+and requires three within 2% of the median. Missing interrupts exhaust a finite
+polling budget instead of leaving boot halted indefinitely. TSC support is
+required; absence of an invariant-rate guarantee is warned about, not treated
+as proof of failure (including under QEMU TCG). Cross-CPU skew and consistently
+missed RTC periods are not yet independently validated. There is no HPET,
+ACPI PM timer or paravirtual clock fallback.
+
+The LAPIC timer is calibrated against the TSC using five bounded 20 ms
+measurements with its interrupt masked. Relative delays round up to nonzero
+counts; long one-shots saturate at 32 bits and rearm until the absolute
+software deadline expires. AP periodic ticks retain fractional ticks per
+microsecond rather than truncating the frequency first.
+
 Local verification:
 ===================
 

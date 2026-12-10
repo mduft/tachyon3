@@ -5,7 +5,7 @@
 #include "tsc.h"
 #include "msr.h"
 #include "cpu.h"
-#include "rtc.h"
+#include "time_math.h"
 
 #include <tmr.h>
 #include <extp.h>
@@ -14,14 +14,13 @@
 #include <systime.h>
 #include <sched.h>
 
-#define MAX_INIT_RETRIES    10000
 #define CALIBRATE_COUNT     0xFFFFFFFF
-#define CALIBRATE_TURNS     8
-#define TICKS_INCR_2_HZ(ticks, incr) (ticks * (1000000 / incr))
+#define CALIBRATE_US        20000
+#define CALIBRATE_WAIT_LOOPS 10000000u
 
 // TODO: per CPU?
 static tmr_cb_t _master;
-static volatile uint64_t _lapic_hz = 0;
+static uint64_t _lapic_hz;
 
 static bool lapic_tmr_handler(interrupt_t* state) {
     if(!lapic_is_bsp())
@@ -34,39 +33,42 @@ static bool lapic_tmr_handler(interrupt_t* state) {
 }
 
 bool lapic_timer_start_ap(void) {
-    uint64_t per_us = _lapic_hz / 1000000;
-    if(intr_state() || !per_us || per_us > 0xffffffffu / SCHED_TIMESLICE_US)
+    if(intr_state() || !_lapic_hz ||
+       SCHED_TIMESLICE_US > 0xffffffffull * 1000000 / _lapic_hz)
         return false;
-    uint64_t count = per_us * SCHED_TIMESLICE_US;
+    uint32_t count = time_timer_count(SCHED_TIMESLICE_US, _lapic_hz);
     APIC_REG(APIC_REG_DIVIDE_CONFIG) = 0xb;
     APIC_REG(APIC_REG_LVT_TIMER) = IRQ_LAPIC_TIMER | APIC_TM_PERIODIC;
     APIC_REG(APIC_REG_INITIAL_COUNT) = count;
     return true;
 }
 
-static bool lapic_tmr_calibrate(uint64_t systime, uint64_t incr) {
-    static size_t turns = 0;
-    static uint64_t avg = 0;
-    uint64_t ticks;
-
-    if(turns != 0) {
-        ticks = (CALIBRATE_COUNT - APIC_REG(APIC_REG_CURRENT_COUNT));
-
-        if(!avg)
-            avg = TICKS_INCR_2_HZ(ticks, incr);
-        else
-            avg = (avg + TICKS_INCR_2_HZ(ticks, incr)) / 2;
-
-        if(turns == CALIBRATE_TURNS) {
-            _lapic_hz = avg;
+static bool lapic_tmr_calibrate(void) {
+    uint64_t hz = tsc_hz();
+    if(!hz)
+        return false;
+    uint64_t target = hz * CALIBRATE_US / 1000000;
+    uint64_t samples[TIME_CALIBRATION_SAMPLES];
+    for(size_t i = 0; i < TIME_CALIBRATION_SAMPLES; ++i) {
+        APIC_REG(APIC_REG_INITIAL_COUNT) = CALIBRATE_COUNT;
+        uint64_t start = tsc_read();
+        uint32_t first = APIC_REG(APIC_REG_CURRENT_COUNT);
+        uint64_t current;
+        size_t loops = 0;
+        do {
+            asm volatile("pause");
+            current = tsc_read();
+            if(current < start || ++loops == CALIBRATE_WAIT_LOOPS)
+                return false;
+        } while(current - start < target);
+        uint32_t last = APIC_REG(APIC_REG_CURRENT_COUNT);
+        uint64_t elapsed = time_cycles_us(current - start, hz);
+        if(!last || last >= first || !elapsed)
             return false;
-        }
+        samples[i] = (uint64_t)(first - last) * 1000000 / elapsed;
     }
-
-    ++turns;
-    APIC_REG(APIC_REG_INITIAL_COUNT) = CALIBRATE_COUNT;
-
-    return true;
+    _lapic_hz = time_calibration_hz(samples);
+    return _lapic_hz != 0;
 }
 
 static bool lapic_tmr_init(tmr_cb_t master) {
@@ -75,22 +77,14 @@ static bool lapic_tmr_init(tmr_cb_t master) {
 
     _master = master;
 
-    // fastest possible rate: 0xB (1011) -> FSB tick rate. on modern
-    // systems, this should allow near nanoseconds resolution.
+    APIC_REG(APIC_REG_LVT_TIMER) = IRQ_LAPIC_TIMER | APIC_TIMER_MASKED;
     APIC_REG(APIC_REG_DIVIDE_CONFIG) = 0xB;
-    uint8_t old_rate = rtc_set_rate(RTC_RATE_128HZ);
-    rtc_calibrate(lapic_tmr_calibrate);
-
-    // enable interrupts for this to work, disable them again afterwards.
-    intr_enable(true);
-
-    // wait for calibration to finish.
-    while(!_lapic_hz)
-        asm volatile("hlt");
-
-    intr_disable();
-
-    rtc_set_rate(old_rate);
+    bool calibrated = lapic_tmr_calibrate();
+    APIC_REG(APIC_REG_INITIAL_COUNT) = 0;
+    if(!calibrated) {
+        warn("local APIC timer calibration timed out or produced inconsistent samples\n");
+        return false;
+    }
 
     info("local apic timer calibrated to %ld hz\n", _lapic_hz);
 
@@ -101,7 +95,11 @@ static bool lapic_tmr_init(tmr_cb_t master) {
 }
 
 static bool lapic_tmr_sched(uint64_t us) {
-    uint64_t cnt = (us * _lapic_hz) / 1000000;
+    if(!_lapic_hz) {
+        warn("cannot schedule an uncalibrated local APIC timer\n");
+        return false;
+    }
+    uint32_t cnt = time_timer_count(us, _lapic_hz);
 
     APIC_REG(APIC_REG_LVT_TIMER) = IRQ_LAPIC_TIMER;
     APIC_REG(APIC_REG_INITIAL_COUNT) = cnt;

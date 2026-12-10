@@ -25,8 +25,11 @@ typedef bool (*rtc_calibrate_cb_t)(uint64_t systime, uint64_t increment);
 /**
  * Returns the current system time in microseconds. The number
  * of us is to be understood as offset from the time the system
- * timer started to tick. Interpolation and delayed-tick accounting rely on a
- * calibrated TSC that is consistent across CPUs.
+ * timer started to tick. After calibration, converts TSC elapsed cycles from
+ * an immutable epoch; RTC interrupt latency, coalescing and rate changes do
+ * not adjust uptime. Requires a calibrated TSC consistent across CPUs.
+ * The epoch is initialized on the BSP before starting APs; reads then need
+ * no lock. A counter preceding the epoch aborts rather than wrapping uptime.
  *
  * @return system uptime in microseconds
  */
@@ -36,6 +39,7 @@ uint64_t rtc_systime();
  * Changes the rate at which the RTC fires. use the RTC_RATE_*
  * constants defined in this header.
  *
+ * Call on the BSP with interrupts disabled, before starting APs.
  * @param rate  the rate to fire interrupts at.
  * @return      the old rate.
  */
@@ -55,6 +59,7 @@ uint64_t rtc_get_increment();
  * The rtc resets the calibration logic as soon as the callback
  * returns false.
  * 
- * @param cb    the calibration callback.
+ * Call on the BSP with interrupts disabled, before starting APs.
+ * @param callback callback in RTC interrupt context; NULL cancels calibration.
  */
 void rtc_calibrate(rtc_calibrate_cb_t callback);

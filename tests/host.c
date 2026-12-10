@@ -6,6 +6,11 @@
 #include "mem.h"
 #include "string.h"
 #include "trim.h"
+#include "time_math.h"
+#include "tmr.h"
+#include "intr.h"
+#include "cpu.h"
+#include "lapic.h"
 
 extern void* malloc(__SIZE_TYPE__ size);
 extern void free(void* ptr);
@@ -24,9 +29,37 @@ void heap_free(heap_t* heap, void* ptr) {
 void* kheap_alloc(size_t size) { return heap_alloc(&kheap, size); }
 void kheap_free(void* ptr) { heap_free(&kheap, ptr); }
 
-uint64_t systime() {
-    return 0;
+static uint64_t test_uptime;
+uint64_t systime() { return test_uptime; }
+
+static tmr_cb_t timer_interrupt;
+static uint32_t timer_count;
+static unsigned int timers_fired;
+
+static bool timer_init(tmr_cb_t callback) {
+    timer_interrupt = callback;
+    return true;
 }
+
+static bool timer_schedule(uint64_t us) {
+    timer_count = time_timer_count(us, 1000000000);
+    return true;
+}
+
+static tmr_gen_t* timer_extension(void) {
+    static tmr_gen_t generator = { true, timer_init, timer_schedule };
+    return &generator;
+}
+
+void extp_iterate(char const* tag, extp_iterator_func_t callback) {
+    callback(tag, (extp_func_t)timer_extension, "host timer");
+}
+void intr_add(uint16_t num, intr_handler_t handler) {}
+bool intr_kernel_begin(void) { return false; }
+void intr_kernel_end(bool* acquired) {}
+uint32_t cpu_current_id(void) { return 0; }
+void lapic_eoi(void) {}
+bool lapic_send_ipi(uint32_t id, uint32_t vector) { return false; }
 
 void log_write(log_level_t level, char const* format, ...) {
     printf("Unexpected kernel log in host test: %s\n", format);
@@ -34,6 +67,8 @@ void log_write(log_level_t level, char const* format, ...) {
 }
 
 void log_record(log_level_t level, char const* prefix, char const* format, ...) {
+    if(level >= Info)
+        return;
     log_write(level, format);
 }
 
@@ -148,8 +183,69 @@ static int test_text_and_memory() {
     return 0;
 }
 
+static int test_time_math() {
+    /* Jittery/missed interrupt boundaries must not add nominal tick periods
+     * or discard the fractional cycle remainder at each boundary. */
+    uint64_t hz = 2500000123ull;
+    uint64_t epoch = 7000000;
+    CHECK(time_cycles_us(hz * 120 / 1000, hz) == 119999);
+    CHECK(time_cycles_us(hz / 4, hz) == 249999);
+    CHECK(time_cycles_us(hz * 3, hz) == 3000000);
+    CHECK(epoch + time_cycles_us(hz * 120 / 1000, hz) <
+          epoch + time_cycles_us(hz / 4, hz));
+    CHECK(time_cycles_us(1000000000000000000ull, hz) == 399999980320000);
+
+    CHECK(time_timer_count(0, hz) == 1);
+    CHECK(time_timer_count(1, 1500000) == 2);
+    CHECK(time_timer_count(5000, 24500123) == 122501);
+    CHECK(time_timer_count(4294967, 1000000000) == 4294967000u);
+    CHECK(time_timer_count(4294968, 1000000000) == 0xffffffffu);
+    CHECK(time_timer_count((uint64_t)-1, hz) == 0xffffffffu);
+    CHECK(time_timer_count(1, TIME_MAX_HZ) == 1000000);
+
+    uint64_t remaining = 10000000;
+    size_t interrupts = 0;
+    while(remaining) {
+        uint32_t count = time_timer_count(remaining, 1000000000);
+        uint64_t elapsed = time_cycles_us(count, 1000000000);
+        CHECK(elapsed > 0);
+        remaining = elapsed >= remaining ? 0 : remaining - elapsed;
+        CHECK(++interrupts <= 3);
+    }
+    CHECK(interrupts == 3);
+
+    uint64_t jitter[] = { 100000000, 99000000, 101000000, 500000000, 0 };
+    CHECK(time_calibration_hz(jitter) == 100000000);
+    uint64_t unstable[] = { 100000000, 110000000, 120000000, 130000000, 140000000 };
+    CHECK(time_calibration_hz(unstable) == 0);
+    uint64_t stopped[] = { 0, 0, 0, 0, 0 };
+    CHECK(time_calibration_hz(stopped) == 0);
+    return 0;
+}
+
+static void timer_callback(void) { ++timers_fired; }
+
+static int test_long_timer() {
+    tmr_init();
+    CHECK(tmr_schedule(timer_callback, 10000000, true));
+    CHECK(timer_count == 0xffffffffu && timers_fired == 0);
+    test_uptime = 4294967;
+    timer_interrupt();
+    CHECK(timer_count == 0xffffffffu && timers_fired == 0);
+    test_uptime = 8589934;
+    timer_interrupt();
+    CHECK(timer_count == 1410066000u && timers_fired == 0);
+    test_uptime = 10000000;
+    timer_interrupt();
+    CHECK(timers_fired == 1);
+    timer_interrupt();
+    CHECK(timers_fired == 1);
+    return 0;
+}
+
 int main(void) {
-    if(test_list() || test_bitmap() || test_strrstr() || test_path() || test_text_and_memory())
+    if(test_list() || test_bitmap() || test_strrstr() || test_path() ||
+       test_text_and_memory() || test_time_math() || test_long_timer())
         return 1;
     printf("Host tests passed\n");
     return 0;

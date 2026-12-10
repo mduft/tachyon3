@@ -104,10 +104,10 @@ hooks:
 BOOT_TEST_ISO := $(BOOT_TEST_DIR)/$(notdir $(KERNEL))-grub2.iso
 BOOT_TEST_MARKERS := TACHYON_TEST_USER_SYSCALL 'hello pid=[0-9]+ uptime=[0-9]+us' TACHYON_TEST_FORMAT_%s TACHYON_TEST_REAPED
 
-$(HOST_TEST): tests/host.c src/list.c src/bmap.c src/mem.c src/string.c src/char.c src/trim.c src/path.c $(wildcard src/*.h)
+$(HOST_TEST): tests/host.c src/list.c src/bmap.c src/mem.c src/string.c src/char.c src/trim.c src/path.c src/tmr.c $(wildcard src/*.h)
 	@mkdir -p "$(dir $@)"
 	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
-		$(HOST_SANITIZE) tests/host.c src/list.c src/bmap.c src/mem.c src/string.c src/char.c src/trim.c src/path.c -o "$@"
+		$(HOST_SANITIZE) tests/host.c src/list.c src/bmap.c src/mem.c src/string.c src/char.c src/trim.c src/path.c src/tmr.c -o "$@"
 
 HOST_HEAP_TEST := $(SOURCEDIR)/.build/tests/host-heap-tests
 $(HOST_HEAP_TEST): tests/host-heap.c src/heap.c src/mem.c $(wildcard src/*.h)
@@ -198,6 +198,10 @@ test-cpu: all-kernel
 	@BOOT_APPEND="-rtc-test-delay" bash "$(SOURCEDIR)/tests/boot.sh" \
 		"$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
 		TACHYON_TEST_RTC_DELAY
+	@BOOT_APPEND="-tsc-test-timeout" BOOT_EXPECT_STATUS=35 BOOT_ALLOW_ERRORS=1 \
+		bash "$(SOURCEDIR)/tests/boot.sh" "$(QEMU)" kernel "$(BOOT_TEST_KERNEL)" \
+		"$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" \
+		"TSC calibration timed out or produced inconsistent samples"
 
 test-smp: all-kernel
 	@$(MAKE) -f $(SOURCEDIR)/Makefile BUILDDIR="$(BOOT_TEST_DIR)" \

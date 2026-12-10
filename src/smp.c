@@ -63,11 +63,11 @@ static void boot_write(void* page, char const* symbol, void const* value, size_t
 }
 
 static bool smp_delay(uint64_t microseconds) {
-    uint64_t ticks_per_us = tsc_hz() / 1000000;
-    if(!ticks_per_us || microseconds > (uint64_t)-1 / ticks_per_us)
+    uint64_t hz = tsc_hz();
+    if(!hz || microseconds > ((uint64_t)-1 - 999999) / hz)
         return false;
     uint64_t start = tsc_read();
-    uint64_t ticks = microseconds * ticks_per_us;
+    uint64_t ticks = (microseconds * hz + 999999) / 1000000;
     for(size_t i = 0; i < AP_WAIT_LOOPS; ++i) {
         if(tsc_read() - start >= ticks)
             return true;
