@@ -8,6 +8,7 @@
 #define IPC_MESSAGE_VERSION 1u /**< Version of ipc_message_t and ipc_open_t. */
 #define IPC_INLINE_MAX 511u    /**< Maximum inline message payload in bytes. */
 #define IPC_NAME_MAX 63u       /**< Maximum channel or start-request name, excluding NUL. */
+#define IPC_VFS_PATH_MAX 255u  /**< Maximum absolute VFS path bytes, excluding NUL. */
 #define IPC_QUEUE_DEPTH 8u     /**< Messages buffered in each channel direction. */
 #define IPC_NONBLOCK 1u        /**< Return IpcWouldBlock instead of parking. */
 
@@ -44,6 +45,7 @@ typedef enum {
     IpcEndpointProcess = 3, /**< Process launch and bootstrap wait service. */
     IpcEndpointConsole = 4, /**< Interactive console service. */
     IpcEndpointPower = 5,   /**< Privileged machine power control service. */
+    IpcEndpointVfs = 6,     /**< Read-only virtual filesystem service. */
 } ipc_endpoint_t;
 
 /** Status returned by kernel IPC operations. */
@@ -60,6 +62,7 @@ typedef enum {
     IpcBusy,            /**< Channel already has a peer. */
     IpcNoResources,     /**< Allocation or handle representation exhausted. */
     IpcCancelled,       /**< A blocked operation was cancelled by closing its handle. */
+    IpcEndOfDirectory,  /**< Directory listing index is past its last child. */
 } ipc_status_t;
 
 /** Log methods; method IDs are interpreted within their endpoint. */
@@ -92,10 +95,31 @@ typedef enum {
     IpcPowerReboot = 2, /**< Reboot after all user processes exit. */
 } ipc_power_method_t;
 
+/** Read-only VFS service methods; handles are private to the calling process. */
+typedef enum {
+    IpcVfsList = 1,  /**< NUL-terminated absolute path in data, index in value.
+                     * Reply is a NUL-terminated child name; IpcEndOfDirectory at end. */
+    IpcVfsOpen = 2,  /**< NUL-terminated absolute path; returns a handle in value. */
+    IpcVfsRead = 3,  /**< Handle in value, requested byte count (uapi_word_t) in data.
+                     * Reply data contains length bytes; zero length is EOF. */
+    IpcVfsSeek = 4,  /**< Handle in value; ipc_vfs_seek_t in data; position in value. */
+    IpcVfsClose = 5, /**< Handle in value, empty payload; invalidates the handle. */
+} ipc_vfs_method_t;
+
+/** Bases for a read-only VFS seek. Seeking outside the file is rejected. */
+typedef enum { IpcVfsStart, IpcVfsCurrent, IpcVfsEnd } ipc_vfs_whence_t;
+
+/** Payload of IpcVfsSeek. The offset is a signed byte displacement. */
+typedef struct {
+    long long offset;
+    uapi_word_t whence;
+} ipc_vfs_seek_t;
+
 /**
  * Versioned inline IPC message. The interpretation of method and value
  * depends on the endpoint or channel protocol. A kernel service call copies
- * the header back on success, not the payload.
+ * the header back on success; services opting into reply payloads also copy
+ * data[0..length). The caller must provide writable space for those bytes.
  */
 typedef struct {
     uapi_word_t version;                /**< Must be IPC_MESSAGE_VERSION. */

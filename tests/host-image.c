@@ -22,12 +22,38 @@ static int test_rd(void) {
     size_t size;
     CHECK(rd_image_find(bytes, sizeof(bytes), "a", &file, &size));
     CHECK(file == bytes + entry->start && size == 4);
+    char const* name = NULL;
+    CHECK(rd_image_entry(bytes, sizeof(bytes), 0, &name) == RdEntryOk);
+    CHECK(name == entry->name && name[0] == 'a' && !name[1]);
+    CHECK(rd_image_entry(bytes, sizeof(bytes), 1, &name) == RdEntryEnd);
+    CHECK(name == entry->name);
+    CHECK(rd_image_entry(bytes, entry->start + 3, 0, &name) == RdEntryInvalid);
     CHECK(!rd_image_find(bytes, entry->start + 3, "a", &file, &size));
     entry->start++;
     CHECK(!rd_image_find(bytes, sizeof(bytes), "a", &file, &size));
     entry->start--;
     memset(entry->name, 'x', sizeof(entry->name));
+    CHECK(rd_image_entry(bytes, sizeof(bytes), 0, &name) == RdEntryInvalid);
     CHECK(!rd_image_find(bytes, sizeof(bytes), "a", &file, &size));
+    entry->name[63] = 0;
+    CHECK(rd_image_entry(bytes, sizeof(bytes), 0, &name) == RdEntryOk);
+    CHECK(name[62] == 'x' && !name[63]);
+    rd_file_t* second = (rd_file_t*)(bytes + entry->start + entry->size);
+    hdr->num_files = 2;
+    second->hdr_size = sizeof(*second);
+    second->start = entry->start + entry->size + sizeof(*second);
+    second->size = 0;
+    second->name[0] = 'b';
+    CHECK(rd_image_entry(bytes, sizeof(bytes), 1, &name) == RdEntryOk);
+    CHECK(name == second->name && name[0] == 'b');
+    CHECK(rd_image_entry(bytes, sizeof(bytes), 2, &name) == RdEntryEnd);
+    second->size = sizeof(bytes);
+    CHECK(rd_image_entry(bytes, sizeof(bytes), 1, &name) == RdEntryInvalid);
+    CHECK(name == second->name);
+    hdr->num_files = 0;
+    CHECK(rd_image_entry(bytes, sizeof(bytes), 0, &name) == RdEntryEnd);
+    hdr->magic = 0;
+    CHECK(rd_image_entry(bytes, sizeof(bytes), 0, &name) == RdEntryInvalid);
     return 0;
 }
 

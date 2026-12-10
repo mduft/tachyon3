@@ -38,16 +38,39 @@ static int execute(char* line) {
     }
     if(equal(line, "echo"))
         return write_text(args) && write_text("\n") ? 1 : -1;
+    if(equal(line, "ls")) {
+        char path[LINE_SIZE + 4];
+        if(!*args)
+            args = "/rd";
+        if(*args == '/') {
+            for(unsigned int i = 0; (path[i] = args[i]); ++i) {}
+        } else {
+            path[0] = '/'; path[1] = 'r'; path[2] = 'd'; path[3] = '/';
+            for(unsigned int i = 0; (path[i + 4] = args[i]); ++i) {}
+        }
+        for(uapi_word_t index = 0;; ++index) {
+            char name[IPC_NAME_MAX + 1];
+            ipc_status_t status = uvfs_list(path, index, name);
+            if(status == IpcEndOfDirectory)
+                return 1;
+            if(status != IpcOk)
+                return write_text("shell: cannot list directory\n") ? 1 : -1;
+            if(!write_text(name) || !write_text("\n"))
+                return -1;
+        }
+    }
     if(*args)
         return write_text("shell: arguments are not supported\n") ? 1 : -1;
+    if(equal(line, "exit"))
+        return 0;
     if(equal(line, "shutdown") || equal(line, "reboot")) {
         if(upower_request(equal(line, "reboot")) != IpcOk)
             return write_text("shell: power operation unavailable\n") ? 1 : -1;
         return 0;
     }
     uapi_word_t pid;
-    uapi_word_t grants[] = { IpcEndpointLog, IpcEndpointTime, IpcEndpointConsole };
-    ipc_status_t status = uprocess_start_with_services(line, grants, 3, &pid);
+    uapi_word_t grants[] = { IpcEndpointLog, IpcEndpointTime, IpcEndpointConsole, IpcEndpointVfs };
+    ipc_status_t status = uprocess_start_with_services(line, grants, 4, &pid);
     if(status != IpcOk)
         return write_text("shell: cannot start application\n") ? 1 : -1;
     if(uprocess_wait(pid) != IpcOk)

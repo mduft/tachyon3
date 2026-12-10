@@ -2,6 +2,7 @@
  * This file is part of the 'tachyon' operating system. */
 
 #include "process.h"
+#include "vfs.h"
 
 #include "kheap.h"
 #include "mem.h"
@@ -171,6 +172,7 @@ process_t* prc_destroy(process_t* prc) {
     if(list_size(prc->threads) > 0)
         fatal("trying to destroy process with threads!\n");
 
+    vfs_process_destroy(prc);
     app_process_destroy(prc);
     ipc_process_destroy(prc);
     stka_delete(prc->stka);

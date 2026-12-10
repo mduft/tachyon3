@@ -2,7 +2,6 @@
  * This file is part of the 'tachyon' operating system. */
 #include "app.h"
 #include "image.h"
-#include "rd_image.h"
 #include "process.h"
 #include "spc.h"
 #include "pmem.h"
@@ -15,6 +14,8 @@
 #include "ipc.h"
 #include "extp.h"
 #include "kheap.h"
+#include "vfs.h"
+#include "string.h"
 
 typedef struct app_child {
     struct app_child* next;
@@ -85,16 +86,8 @@ static bool app_grant_services(process_t* process, void const* grants, size_t co
     return true;
 }
 
-static ipc_status_t app_launch(char const* bundle_name, void const* grants,
+static ipc_status_t app_launch_image(app_image_t const* image, void const* grants,
                                size_t grant_count, process_t* parent, thread_t** result) {
-    void const* bundle;
-    size_t size;
-    app_image_t image;
-    if(!rd_find(bundle_name, &bundle, &size))
-        return IpcNotFound;
-    if(!app_image_validate(bundle, size, &image))
-        return IpcInvalidMessage;
-
     spc_t space = spc_new();
     if(!space)
         return IpcNoResources;
@@ -107,11 +100,11 @@ static ipc_status_t app_launch(char const* bundle_name, void const* grants,
         prc_destroy(process);
         return IpcNoResources;
     }
-    if(!app_load(space, &image)) {
+    if(!app_load(space, image)) {
         prc_destroy(process);
         return IpcNoResources;
     }
-    thread_t* thread = thr_create(process, (thread_start_t)(uintptr_t)image.elf->entry, IsolationUser);
+    thread_t* thread = thr_create(process, (thread_start_t)(uintptr_t)image->elf->entry, IsolationUser);
     if(!thread) {
         error("cannot create application thread\n");
         prc_destroy(process);
@@ -135,11 +128,60 @@ static ipc_status_t app_launch(char const* bundle_name, void const* grants,
     return IpcOk;
 }
 
+static ipc_status_t app_launch(char const* bundle_name, void const* grants,
+                               size_t grant_count, process_t* parent, thread_t** result) {
+    char absolute[IPC_NAME_MAX + 5];
+    size_t length = strlen(bundle_name);
+    if(length > IPC_NAME_MAX)
+        return IpcTooLarge;
+    if(bundle_name[0] == '/')
+        memcpy(absolute, bundle_name, length + 1);
+    else {
+        memcpy(absolute, "/rd/", 4);
+        memcpy(absolute + 4, bundle_name, length + 1);
+    }
+    path_t* path = path_create(absolute, &kheap);
+    if(!path)
+        return IpcNoResources;
+    vfs_handle_t* file;
+    ssize_t opened = vfs_open_result(path, &file);
+    path_destroy(path);
+    if(opened < 0)
+        return opened == ERR_NOMEM ? IpcNoResources : IpcNotFound;
+    off_t size = vfs_seek(file, 0, End);
+    /* Bound loader allocations independently of the mounted filesystem. */
+    if(size < 0 || size > APP_IMAGE_END - APP_IMAGE_START) {
+        vfs_close(file);
+        return IpcInvalidMessage;
+    }
+    void* bundle = kheap_alloc(size ? size : 1);
+    if(!bundle) {
+        vfs_close(file);
+        return IpcNoResources;
+    }
+    ipc_status_t status = IpcInvalidMessage;
+    app_image_t image;
+    size_t received = 0;
+    if(vfs_seek(file, 0, Start) == 0) {
+        while(received < (size_t)size) {
+            ssize_t count = vfs_read(file, (uint8_t*)bundle + received, size - received);
+            if(count <= 0 || (size_t)count > (size_t)size - received)
+                break;
+            received += count;
+        }
+    }
+    if(received == (size_t)size && app_image_validate(bundle, size, &image))
+        status = app_launch_image(&image, grants, grant_count, parent, result);
+    vfs_close(file);
+    kheap_free(bundle);
+    return status;
+}
+
 static thread_t* app_start_internal(char const* bundle_name, bool init) {
     thread_t* thread = NULL;
     uapi_word_t grants[] = { IpcEndpointLog, IpcEndpointTime, IpcEndpointProcess,
-                             IpcEndpointConsole, IpcEndpointPower };
-    ipc_status_t status = app_launch(bundle_name, grants, init ? 5 : 2, NULL, &thread);
+                             IpcEndpointConsole, IpcEndpointPower, IpcEndpointVfs };
+    ipc_status_t status = app_launch(bundle_name, grants, init ? 6 : 2, NULL, &thread);
     if(status != IpcOk)
         error("cannot start application bundle '%s' (status %d)\n", bundle_name, status);
     return thread;

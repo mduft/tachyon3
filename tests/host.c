@@ -14,6 +14,7 @@
 
 extern void* malloc(__SIZE_TYPE__ size);
 extern void free(void* ptr);
+extern void* realloc(void* ptr, __SIZE_TYPE__ size);
 extern int printf(char const* format, ...);
 
 heap_t kheap;
@@ -25,6 +26,8 @@ void* heap_alloc(heap_t* heap, size_t size) {
 void heap_free(heap_t* heap, void* ptr) {
     free(ptr);
 }
+
+void* heap_realloc(heap_t* heap, void* ptr, size_t size) { return realloc(ptr, size); }
 
 void* kheap_alloc(size_t size) { return heap_alloc(&kheap, size); }
 void kheap_free(void* ptr) { heap_free(&kheap, ptr); }

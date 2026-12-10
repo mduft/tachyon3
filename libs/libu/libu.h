@@ -35,9 +35,10 @@ uapi_word_t uprocess_id(void);
 ipc_status_t uuptime(uapi_word_t* result);
 
 /**
- * Start a named ramdisk bundle without granting it any kernel services.
+ * Start a VFS bundle without granting it any kernel services.
  *
- * @param name  NUL-terminated bundle name.
+ * @param name  NUL-terminated absolute path or name relative to /rd;
+ *              at most IPC_NAME_MAX bytes.
  * @param pid   receives the new process ID on success; unchanged on failure.
  * @return      IPC status; requires a process service grant.
  */
@@ -110,6 +111,56 @@ ipc_status_t uconsole_write(char const* text);
  *         unsupported machine; IpcBusy means a request is already pending.
  */
 ipc_status_t upower_request(int reboot);
+
+/**
+ * List a child of a VFS directory by zero-based index.
+ *
+ * @param path NUL-terminated absolute directory path, at most IPC_VFS_PATH_MAX bytes.
+ * @param index zero-based child index; mount changes can invalidate indices.
+ * @param name writable buffer of at least IPC_NAME_MAX + 1 bytes, updated
+ *             only on success.
+ * @return IPC status; IpcEndOfDirectory marks the end; IpcNotFound means a
+ *         missing path.
+ *         IpcUnsupported means the path is not a directory.
+ *         Requires a VFS service grant.
+ */
+ipc_status_t uvfs_list(char const* path, uapi_word_t index, char* name);
+
+/**
+ * Open a VFS file or directory read-only.
+ * @param path absolute path, at most IPC_VFS_PATH_MAX bytes.
+ * @param handle writable destination updated only on success.
+ * @return IPC status; requires a VFS grant. Handles are process-private and
+ *         not inherited by children; close them or let process exit clean up.
+ */
+ipc_status_t uvfs_open(char const* path, uapi_word_t* handle);
+
+/**
+ * Read up to IPC_INLINE_MAX bytes from an open VFS file.
+ * Calls on the same handle share its cursor and are serialized by the kernel.
+ * @param handle process-owned open handle.
+ * @param buffer writable destination of count bytes; NULL allowed for count zero.
+ * @param count maximum bytes to read, at most IPC_INLINE_MAX.
+ * @param read_count receives bytes read on success; zero indicates EOF.
+ * @return IPC status; outputs unchanged on failure; requires a VFS grant.
+ */
+ipc_status_t uvfs_read(uapi_word_t handle, void* buffer, uapi_word_t count,
+                       uapi_word_t* read_count);
+
+/**
+ * Seek within a file, including its end. An invalid seek leaves the cursor unchanged.
+ * @param handle process-owned file handle.
+ * @param offset signed displacement in bytes.
+ * @param whence start, current cursor, or end.
+ * @param position writable destination updated only on success.
+ * @return IPC status; requires a VFS grant.
+ */
+ipc_status_t uvfs_seek(uapi_word_t handle, long long offset, ipc_vfs_whence_t whence,
+                       uapi_word_t* position);
+
+/** Close a process-owned VFS handle; stale/foreign handles return IpcInvalidEndpoint.
+ * Requires a VFS service grant. */
+ipc_status_t uvfs_close(uapi_word_t handle);
 
 /**
  * Publish the creator side of a named, bidirectional channel.

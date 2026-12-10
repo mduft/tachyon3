@@ -140,6 +140,102 @@ ipc_status_t upower_request(int reboot) {
     return udesc->syscall(SysIpcCall, IpcEndpointPower, (uapi_word_t)&message);
 }
 
+static ipc_status_t uvfs_call(ipc_message_t* message) {
+    message->version = IPC_MESSAGE_VERSION;
+    return udesc->syscall(SysIpcCall, IpcEndpointVfs, (uapi_word_t)message);
+}
+
+static ipc_status_t uvfs_path(ipc_message_t* message, char const* path) {
+    if(!path || path[0] != '/')
+        return IpcInvalidMessage;
+    message->length = 0;
+    while(message->length <= IPC_VFS_PATH_MAX && path[message->length]) {
+        message->data[message->length] = path[message->length];
+        ++message->length;
+    }
+    if(message->length > IPC_VFS_PATH_MAX)
+        return IpcTooLarge;
+    message->data[message->length++] = 0;
+    return uvfs_call(message);
+}
+
+ipc_status_t uvfs_list(char const* path, uapi_word_t index, char* name) {
+    if(!name)
+        return IpcInvalidMessage;
+    ipc_message_t message;
+    message.method = IpcVfsList;
+    message.value = index;
+    ipc_status_t status = uvfs_path(&message, path);
+    if(status != IpcOk)
+        return status;
+    if(!message.length || message.length > IPC_NAME_MAX + 1 ||
+       message.data[message.length - 1])
+        return IpcInvalidMessage;
+    for(uapi_word_t i = 0; i < message.length; ++i)
+        name[i] = message.data[i];
+    return IpcOk;
+}
+
+ipc_status_t uvfs_open(char const* path, uapi_word_t* handle) {
+    if(!handle)
+        return IpcInvalidMessage;
+    ipc_message_t message;
+    message.method = IpcVfsOpen;
+    message.value = 0;
+    ipc_status_t status = uvfs_path(&message, path);
+    if(status == IpcOk)
+        *handle = message.value;
+    return status;
+}
+
+ipc_status_t uvfs_read(uapi_word_t handle, void* buffer, uapi_word_t count,
+                       uapi_word_t* read_count) {
+    if(!read_count || (!buffer && count))
+        return IpcInvalidMessage;
+    if(count > IPC_INLINE_MAX)
+        return IpcTooLarge;
+    ipc_message_t message;
+    message.method = IpcVfsRead;
+    message.value = handle;
+    message.length = sizeof(count);
+    for(unsigned int i = 0; i < sizeof(count); ++i)
+        message.data[i] = count >> (i * 8);
+    ipc_status_t status = uvfs_call(&message);
+    if(status != IpcOk)
+        return status;
+    if(message.length > count)
+        return IpcInvalidMessage;
+    for(uapi_word_t i = 0; i < message.length; ++i)
+        ((unsigned char*)buffer)[i] = message.data[i];
+    *read_count = message.length;
+    return IpcOk;
+}
+
+ipc_status_t uvfs_seek(uapi_word_t handle, long long offset, ipc_vfs_whence_t whence,
+                       uapi_word_t* position) {
+    if(!position || whence > IpcVfsEnd)
+        return IpcInvalidMessage;
+    ipc_message_t message;
+    message.method = IpcVfsSeek;
+    message.value = handle;
+    ipc_vfs_seek_t request = { offset, whence };
+    message.length = sizeof(request);
+    for(unsigned int i = 0; i < sizeof(request); ++i)
+        message.data[i] = ((unsigned char const*)&request)[i];
+    ipc_status_t status = uvfs_call(&message);
+    if(status == IpcOk)
+        *position = message.value;
+    return status;
+}
+
+ipc_status_t uvfs_close(uapi_word_t handle) {
+    ipc_message_t message;
+    message.method = IpcVfsClose;
+    message.value = handle;
+    message.length = 0;
+    return uvfs_call(&message);
+}
+
 static ipc_status_t uipc_open_call(syscall_t call, char const* name, uapi_word_t* handle) {
     ipc_open_t request;
     request.version = IPC_MESSAGE_VERSION;

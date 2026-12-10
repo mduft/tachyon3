@@ -1,81 +1,125 @@
 /* Copyright (c) 2011 by Markus Duft <markus.duft@ssi-schaefer.com>
  * This file is part of the 'tachyon' operating system. */
-
 #include "path.h"
-#include "log.h"
 #include "string.h"
+#include "mem.h"
 
-path_t* path_create(char const* p, heap_t* heap) {
-    size_t sep_len = strlen(PATH_SEPERATOR);
-    if(p == NULL || strncmp(p, PATH_SEPERATOR, sep_len) != 0) {
-        warn("invalid path given, either NULL or not absolute: %s\n", p);
+void path_destroy(path_t* path) {
+    if(!path)
+        return;
+    for(size_t i = 0; i < path->count; ++i)
+        heap_free(path->heap, path->components[i]);
+    heap_free(path->heap, path->components);
+    heap_free(path->heap, path);
+}
+
+path_t* path_create(char const* text, heap_t* heap) {
+    if(!text || text[0] != '/' || !heap)
+        return NULL;
+    size_t capacity = 1;
+    for(char const* p = text; *p; ++p)
+        if(*p == '/')
+            ++capacity;
+    if(capacity > (size_t)-1 / sizeof(char*))
+        return NULL;
+    path_t* path = heap_alloc(heap, sizeof(*path));
+    if(!path)
+        return NULL;
+    *path = (path_t){ .heap = heap };
+    path->components = heap_alloc(heap, capacity * sizeof(char*));
+    if(!path->components) {
+        path_destroy(path);
         return NULL;
     }
-
-    path_t* path = (path_t*)heap_alloc(heap, sizeof(path_t));
-    path->heap = heap;
-
-    size_t count = 0;
-    char const* comp = p;
-    while((comp = strstr(comp, PATH_SEPERATOR)) != NULL) { ++count; comp += sep_len; }
-
-    path->count = count;
-    path->components = (char**)heap_alloc(heap, sizeof(char*) * count);
-
-    comp = p;
-    count = 0;
-    while((comp = strstr(comp, PATH_SEPERATOR)) != NULL) {
-        comp += sep_len; // skip separator.
-
-        char const* next = strstr(comp, PATH_SEPERATOR);
-        size_t comp_len;
-        if(next != NULL) {
-            comp_len = ((uintptr_t)next - (uintptr_t)comp);
-        } else {
-            comp_len = strlen(comp);
+    char const* p = text;
+    while(*p) {
+        while(*p == '/')
+            ++p;
+        char const* start = p;
+        while(*p && *p != '/')
+            ++p;
+        size_t length = p - start;
+        if(!length || (length == 1 && start[0] == '.'))
+            continue;
+        if(length == 2 && start[0] == '.' && start[1] == '.') {
+            if(path->count)
+                heap_free(heap, path->components[--path->count]);
+            continue;
         }
-
-        char* buf = (char*)heap_alloc(heap, comp_len + 1);
-        strncpy(buf, comp, comp_len);
-        buf[comp_len] = 0;
-
-        path->components[count++] = buf;
+        char* component = heap_alloc(heap, length + 1);
+        if(!component) {
+            path_destroy(path);
+            return NULL;
+        }
+        memcpy(component, start, length);
+        component[length] = 0;
+        path->components[path->count++] = component;
     }
-
     return path;
 }
 
 char* path_string(path_t* path) {
-    size_t i, len = 0;
-    size_t sep_len = strlen(PATH_SEPERATOR);
+    if(!path || !path->heap || (path->count && !path->components))
+        return NULL;
+    size_t length = path->count ? 0 : 1;
+    for(size_t i = 0; i < path->count; ++i) {
+        size_t component = strlen(path->components[i]);
+        if(component >= (size_t)-1 - length - 1)
+            return NULL;
+        length += component + 1;
+    }
+    char* text = heap_alloc(path->heap, length + 1);
+    if(!text)
+        return NULL;
     size_t pos = 0;
+    if(!path->count)
+        text[pos++] = '/';
+    for(size_t i = 0; i < path->count; ++i) {
+        text[pos++] = '/';
+        size_t component = strlen(path->components[i]);
+        memcpy(text + pos, path->components[i], component);
+        pos += component;
+    }
+    text[pos] = 0;
+    return text;
+}
 
-    if(path == NULL || (path->count > 0 && path->components == NULL)) {
-        warn("given path is invalid: %p\n", path);
+path_t* path_copy(path_t const* path, size_t first) {
+    if(!path || first > path->count)
+        return NULL;
+    path_t slice = *path;
+    slice.count -= first;
+    slice.components += first;
+    char* text = path_string(&slice);
+    if(!text)
+        return NULL;
+    path_t* copy = path_create(text, path->heap);
+    heap_free(path->heap, text);
+    return copy;
+}
+
+path_t* path_child(path_t const* path, char const* name) {
+    if(!path || !name || !*name || !strcmp(name, ".") || !strcmp(name, ".."))
+        return NULL;
+    for(char const* p = name; *p; ++p)
+        if(*p == '/')
+            return NULL;
+    path_t* copy = path_copy(path, 0);
+    if(!copy)
+        return NULL;
+    char** components = heap_realloc(copy->heap, copy->components,
+                                      (copy->count + 1) * sizeof(char*));
+    if(!components) {
+        path_destroy(copy);
         return NULL;
     }
-
-    for(i = 0; i < path->count; ++i) {
-        len += strlen(path->components[i]);
-    }
-
-    len += (path->count * sep_len) + 1;
-    char * result = heap_alloc(path->heap, len);
-
-    if(!result)
+    copy->components = components;
+    char* component = heap_alloc(copy->heap, strlen(name) + 1);
+    if(!component) {
+        path_destroy(copy);
         return NULL;
-
-    for(i = 0; i < path->count; ++i) {
-        // insert path seperator - path_t is always absolute
-        strncpy(&result[pos], PATH_SEPERATOR, sep_len);
-        pos += sep_len;
-
-        // insert the actual component of the path
-        size_t comp_len = strlen(path->components[i]);
-        strncpy(&result[pos], path->components[i], comp_len);
-        pos += comp_len;
     }
-
-    result[pos] = 0;
-    return result;
+    memcpy(component, name, strlen(name) + 1);
+    copy->components[copy->count++] = component;
+    return copy;
 }

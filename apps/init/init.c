@@ -20,9 +20,9 @@ int main(void) {
     uapi_word_t shell;
     uapi_word_t grants[] = {
         IpcEndpointLog, IpcEndpointTime, IpcEndpointProcess,
-        IpcEndpointConsole, IpcEndpointPower
+        IpcEndpointConsole, IpcEndpointPower, IpcEndpointVfs
     };
-    if(uprocess_start_with_services("shell.tapp", grants, 5, &shell) != IpcOk ||
+    if(uprocess_start_with_services("shell.tapp", grants, 6, &shell) != IpcOk ||
        uprocess_wait(shell) != IpcOk) {
         ulog("error: init could not run shell\n");
         return 1;

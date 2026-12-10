@@ -12,14 +12,15 @@ struct _tag_thread_t;
  *
  * The message is a validated kernel-owned copy of the caller's header and
  * inline request data. On success, the header is copied back to user space;
- * reply payload bytes are not currently copied back.
+ * inline reply bytes are also copied back for descriptors with reply_payload.
  *
  * A handler may register the current thread with sched_wait() and return
  * IpcWouldBlock. It is called again with the saved message after a wake; its
  * C stack does not persist across the wait. The condition check and wait
  * registration must be performed with interrupts disabled.
  *
- * @param message   request and in-place response header.
+ * @param message   request and in-place response; reply length must not exceed
+ *                  IPC_INLINE_MAX and every reply payload byte must be initialized.
  * @return          IpcOk, IpcWouldBlock when parked, or a service error.
  */
 typedef ipc_status_t (*ipc_service_t)(ipc_message_t* message);
@@ -28,12 +29,12 @@ typedef ipc_status_t (*ipc_service_t)(ipc_message_t* message);
  * Kernel IPC service contributed through EXTP_IPC_SERVICE.
  *
  * Endpoint IDs are fixed ABI values; zero and duplicate IDs are invalid.
- * Descriptors must remain valid through registration; handlers must remain
- * valid for the kernel's lifetime.
+ * Descriptors and handlers must remain valid for the kernel's lifetime.
  */
 typedef struct {
     uint32_t endpoint;      /**< unique nonzero ABI endpoint ID. */
     ipc_service_t handler;  /**< handler for calls to this endpoint. */
+    bool reply_payload;     /**< Copy inline reply bytes on success; false by default. */
 } ipc_service_desc_t;
 
 /**

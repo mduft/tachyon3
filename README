@@ -66,10 +66,29 @@ Applications:
 Both direct QEMU and GRUB ISO boots start `init.tapp`, the initial user process.
 Init starts `shell.tapp` and waits for it. The shell uses the VGA text display
 and a PS/2 keyboard with a basic US layout. Enter commands in the QEMU window:
-`echo text`, `shutdown`, `reboot`, or a ramdisk bundle name such as
+`echo text`, `ls`, `exit`, `shutdown`, `reboot`, or a ramdisk bundle name such as
 `hello.tapp`. Applications run in the foreground without arguments. Backspace
 edits a line; lines longer than 127 characters are discarded. Quoting, pipes,
 redirection and job control are not implemented.
+`ls [path]` lists a VFS directory, one child name per line. It defaults to `/rd`;
+relative paths are resolved under `/rd`. For example, `ls /` shows mounted
+filesystems and `ls /rd` lists ramdisk files, including non-executable files.
+Repeated separators, `.` and `..` are normalized; there is no current-directory
+or `cd` support yet.
+`exit` quits the shell without requesting power-off or reboot. Init then exits;
+when no user processes remain, the kernel halts. It accepts no arguments.
+
+The boot VFS initializer validates and mounts the initial ramdisk read-only at
+`/rd`. User applications access it through the generic VFS service and libu's
+`uvfs_list`, `uvfs_open`, `uvfs_read`, `uvfs_seek` and `uvfs_close` helpers.
+Handles and cursors are process-private, limited to 64 open handles per process,
+and released on exit. Filesystem access requires a delegated VFS service grant;
+the shell grants it to foreground applications. Reads are limited to
+`IPC_INLINE_MAX` bytes per call; zero bytes means EOF. Writes, directory creation,
+links, and user-space mount/unmount are not supported yet.
+
+Application loading also uses VFS. Bare bundle names still resolve under `/rd`;
+absolute bundle paths such as `/rd/hello.tapp` are accepted.
 
 Power-off uses ACPI S5; reboot uses the FADT reset register. BIOS-booted QEMU
 `pc` and `q35` also have a reset-port fallback for firmware without an ACPI

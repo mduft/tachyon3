@@ -50,7 +50,8 @@ void ipc_service_init(void);
  *
  * @param call      syscall selector, unused by this handler.
  * @param endpoint  service endpoint ID.
- * @param address   user pointer to the request and response header.
+ * @param address   user pointer to the request and response; payload-reply
+ *                  services also require writable space for the reply bytes.
  * @return          IPC status for the syscall.
  */
 uintptr_t ipc_service_call(syscall_t call, uintptr_t endpoint, uintptr_t address);

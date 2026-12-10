@@ -21,13 +21,14 @@ typedef struct {
 } path_t;
 
 /**
- * Splits the given string by the path seperator, and returns a path_t
- * representation of the path.
+ * Normalize an absolute path: collapse repeated separators and "." and
+ * resolve "..", clamping at the root. No filesystem lookups are performed.
  *
  * @param path an <b>absolute</b> path to split.
  * @param heap the heap used for memory allocation, also in all
  *             subsequent operations related to this instance.
- * @return a path_t instance representing this path or NULL on error.
+ * @return owned path, or NULL for a relative/NULL path or allocation failure.
+ *         Release with path_destroy(); caller serializes access to the heap.
  */
 path_t* path_create(char const* path, heap_t* heap);
 
@@ -36,6 +37,25 @@ path_t* path_create(char const* path, heap_t* heap);
  * of the denoted path.
  *
  * @param path the path to create a string representation for.
- * @return a string representing the given path.
+ * @return owned string on path->heap; root is "/". Free with heap_free().
  */
 char* path_string(path_t* path);
+
+/**
+ * Release a path and its components using its original heap.
+ * Accepts NULL. Caller owns the path and serializes access to its heap.
+ */
+void path_destroy(path_t* path);
+
+/**
+ * Copy components starting at first into a new absolute path.
+ * The original remains caller-owned; the copy uses the original heap.
+ * @return owned copy, or NULL for an invalid range or allocation failure.
+ */
+path_t* path_copy(path_t const* path, size_t first);
+
+/**
+ * Append one nonempty component (not ".", ".." or containing "/").
+ * @return owned new path on the original heap, or NULL on error.
+ */
+path_t* path_child(path_t const* path, char const* name);

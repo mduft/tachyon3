@@ -199,7 +199,7 @@ def main():
                     raise RuntimeError("timed out waiting for shell prompt")
 
                 def type_line(text):
-                    names = {" ": "spc", ".": "dot", "-": "minus", "\b": "backspace"}
+                    names = {" ": "spc", ".": "dot", "-": "minus", "/": "slash", "\b": "backspace"}
                     for char in text + "\n":
                         key = "ret" if char == "\n" else names.get(char, char)
                         if char.isupper():
@@ -210,9 +210,27 @@ def main():
 
                 wait_for("tachyon>")
                 if action in ("shutdown", "q35-shutdown", "iso"):
+                    type_line("ls")
+                    listing = wait_for_prompt()
+                    for name in ("README", "LICENSE", "hello.tapp", "ipc.tapp", "init.tapp",
+                                 "ipc-init.tapp", "hello-init.tapp", "shell.tapp"):
+                        if listing.split().count(name) != 1:
+                            raise RuntimeError("ramdisk listing missing or duplicating " + name)
                     type_line("echo shell-test")
                     wait_for("shell-test", 2)
                     if action == "shutdown":
+                        type_line("ls /")
+                        root_listing = wait_for_prompt()
+                        if not re.search(r"tachyon> ls /\s+rd\s+tachyon>", root_listing):
+                            raise RuntimeError("VFS root did not list the rd mount: " + root_listing)
+                        type_line("ls /rd/../rd")
+                        wait_for_prompt()
+                        type_line("ls /missing")
+                        wait_for("shell: cannot list directory")
+                        wait_for_prompt()
+                        type_line("ls /rd/README")
+                        wait_for("shell: cannot list directory", 2)
+                        wait_for_prompt()
                         type_line("echo ab\bC")
                         wait_for("aC", 2)
                         type_line("echo " + "a" * 66 + "\b" + "b")
@@ -226,7 +244,7 @@ def main():
                         type_line("missing.tapp")
                         wait_for("shell: cannot start application")
                         wait_for_prompt()
-                        type_line("hello.tapp")
+                        type_line("/rd/hello.tapp")
                         wait_for("hello pid=")
                         wait_for_prompt()
                         with open(serial_path, encoding="utf-8", errors="replace") as log:
@@ -237,6 +255,30 @@ def main():
                 elif action in ("reboot", "q35-reboot", "acpi-reboot"):
                     type_line("reboot")
                     marker = "rebooting"
+                elif action == "exit":
+                    type_line("exit argument")
+                    wait_for("shell: arguments are not supported")
+                    wait_for_prompt()
+                    type_line("echo still-running")
+                    wait_for("still-running", 2)
+                    wait_for_prompt()
+                    type_line("exit")
+                    while time.monotonic() < deadline:
+                        with open(serial_path, encoding="utf-8", errors="replace") as log:
+                            serial = log.read()
+                        if "no user processes remain; halting kernel" in serial:
+                            break
+                        if guest.poll() is not None:
+                            raise RuntimeError("QEMU exited instead of halting after shell exit")
+                        time.sleep(0.05)
+                    else:
+                        raise RuntimeError("shell exit did not let init finish and the kernel halt")
+                    if any(marker in serial for marker in ("powering off", "rebooting", "error:", "fatal:")):
+                        raise RuntimeError("unexpected power operation or error after shell exit")
+                    if guest.poll() is not None or screen().rstrip().endswith("tachyon>"):
+                        raise RuntimeError("shell exit did not leave the guest halted")
+                    print("Shell exit test passed")
+                    return
                 elif action == "unsupported":
                     type_line("shutdown")
                     wait_for("shell: power operation unavailable")

@@ -157,7 +157,13 @@ $(HOST_IMAGE_TEST): tests/host-image.c src/image.c src/rd_image.c src/mem.c src/
 	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
 		$(HOST_SANITIZE) tests/host-image.c src/image.c src/rd_image.c src/mem.c src/string.c -o "$@"
 
-test-host: $(HOST_TEST) $(HOST_HEAP_TEST) $(HOST_KHEAP_TEST) $(HOST_ACPI_TEST) $(HOST_CPU_TEST) $(HOST_PMEM_TEST) $(HOST_SMP_LOW_TEST) $(HOST_IMAGE_TEST)
+HOST_VFS_TEST := $(SOURCEDIR)/.build/tests/host-vfs-tests
+$(HOST_VFS_TEST): tests/host-vfs.c src/vfs.c src/rd.c src/rd_image.c src/path.c src/mem.c src/string.c $(wildcard src/*.h)
+	@mkdir -p "$(dir $@)"
+	$(HOST_CC) -std=gnu99 -Wall -Wextra -Werror -Wno-unused-parameter -fno-builtin -Isrc \
+		$(HOST_SANITIZE) tests/host-vfs.c src/vfs.c src/rd.c src/rd_image.c src/path.c src/mem.c src/string.c -o "$@"
+
+test-host: $(HOST_TEST) $(HOST_HEAP_TEST) $(HOST_KHEAP_TEST) $(HOST_ACPI_TEST) $(HOST_CPU_TEST) $(HOST_PMEM_TEST) $(HOST_SMP_LOW_TEST) $(HOST_IMAGE_TEST) $(HOST_VFS_TEST)
 	@"$(HOST_TEST)"
 	@"$(HOST_HEAP_TEST)"
 	@"$(HOST_KHEAP_TEST)"
@@ -170,6 +176,7 @@ test-host: $(HOST_TEST) $(HOST_HEAP_TEST) $(HOST_KHEAP_TEST) $(HOST_ACPI_TEST) $
 	@"$(HOST_PMEM_TEST)"
 	@"$(HOST_SMP_LOW_TEST)"
 	@"$(HOST_IMAGE_TEST)"
+	@"$(HOST_VFS_TEST)"
 
 test-layout:
 	@mkdir -p "$(SOURCEDIR)/.build/tests"
@@ -285,6 +292,7 @@ test-start: all-kernel $(USER_BUILD)/start-init.tapp $(USER_BUILD)/start-child.t
 		"$(BOOT_TEST_DIR)/start-test/start.rd" "$(BOOT_TEST_TIMEOUT)" start
 
 test-shell: all-kernel
+	@python3 "$(SOURCEDIR)/tests/shell-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" exit
 	@python3 "$(SOURCEDIR)/tests/shell-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" shutdown
 	@python3 "$(SOURCEDIR)/tests/shell-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" reboot
 	@python3 "$(SOURCEDIR)/tests/shell-boot.py" "$(QEMU)" "$(KERNEL)" "$(KERNEL).rd" "$(BOOT_TEST_TIMEOUT)" acpi-reboot
